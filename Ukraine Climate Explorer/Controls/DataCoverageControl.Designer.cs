@@ -37,7 +37,7 @@
             // 
             // pbCoverage
             // 
-            pbCoverage.ForeColor = Color.LightGreen;
+            pbCoverage.ForeColor = Color.PaleGoldenrod;
             pbCoverage.Location = new Point(0, 46);
             pbCoverage.Name = "pbCoverage";
             pbCoverage.Size = new Size(390, 30);
@@ -96,6 +96,7 @@
             // 
             AutoScaleDimensions = new SizeF(7F, 15F);
             AutoScaleMode = AutoScaleMode.Font;
+            BackColor = Color.Linen;
             Controls.Add(lblCoverage);
             Controls.Add(lblDaysMissing);
             Controls.Add(lblDaysAmount);

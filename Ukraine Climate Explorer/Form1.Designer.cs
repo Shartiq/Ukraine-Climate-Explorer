@@ -41,13 +41,13 @@
             cmbCity = new ComboBox();
             dtpEndDate = new DateTimePicker();
             pnlChart = new Panel();
-            grpDayChart = new GroupBox();
-            label4 = new Label();
             cmbChartMode = new ComboBox();
             btnResetZoom = new Button();
+            grpDayChart = new GroupBox();
+            label4 = new Label();
             tlpDataCoverage = new TableLayoutPanel();
-            dccPrimary = new Ukraine_Climate_Explorer.Controls.DataCoverageControl();
             dccComparison = new Ukraine_Climate_Explorer.Controls.DataCoverageControl();
+            dccPrimary = new Ukraine_Climate_Explorer.Controls.DataCoverageControl();
             grpDataInputs.SuspendLayout();
             grpDayChart.SuspendLayout();
             tlpDataCoverage.SuspendLayout();
@@ -55,32 +55,34 @@
             // 
             // btnLoadData
             // 
+            btnLoadData.BackColor = Color.Honeydew;
             btnLoadData.Font = new Font("Microsoft Sans Serif", 9.75F, FontStyle.Bold, GraphicsUnit.Point, 204);
-            btnLoadData.Location = new Point(220, 80);
+            btnLoadData.Location = new Point(482, 17);
             btnLoadData.Name = "btnLoadData";
-            btnLoadData.Size = new Size(424, 53);
+            btnLoadData.Size = new Size(91, 84);
             btnLoadData.TabIndex = 0;
             btnLoadData.Text = "Load Data";
-            btnLoadData.UseVisualStyleBackColor = true;
+            btnLoadData.UseVisualStyleBackColor = false;
             btnLoadData.Click += btnLoadData_Click;
             // 
             // rtbResult
             // 
+            rtbResult.BackColor = Color.Linen;
             rtbResult.Cursor = Cursors.IBeam;
             rtbResult.Font = new Font("Times New Roman", 11.25F, FontStyle.Regular, GraphicsUnit.Point, 204);
             rtbResult.Location = new Point(12, 12);
             rtbResult.Name = "rtbResult";
             rtbResult.ReadOnly = true;
             rtbResult.ScrollBars = RichTextBoxScrollBars.None;
-            rtbResult.Size = new Size(390, 244);
+            rtbResult.Size = new Size(368, 265);
             rtbResult.TabIndex = 1;
             rtbResult.Text = "";
             // 
             // dtpStartDate
             // 
-            dtpStartDate.Location = new Point(220, 36);
+            dtpStartDate.Location = new Point(6, 80);
             dtpStartDate.Name = "dtpStartDate";
-            dtpStartDate.Size = new Size(209, 21);
+            dtpStartDate.Size = new Size(211, 21);
             dtpStartDate.TabIndex = 2;
             dtpStartDate.Value = new DateTime(2025, 1, 1, 0, 0, 0, 0);
             // 
@@ -88,7 +90,7 @@
             // 
             label1.AutoSize = true;
             label1.Font = new Font("Microsoft Sans Serif", 9F, FontStyle.Bold, GraphicsUnit.Point, 204);
-            label1.Location = new Point(220, 17);
+            label1.Location = new Point(6, 58);
             label1.Name = "label1";
             label1.Size = new Size(82, 15);
             label1.TabIndex = 4;
@@ -98,7 +100,7 @@
             // 
             label2.AutoSize = true;
             label2.Font = new Font("Microsoft Sans Serif", 9F, FontStyle.Bold, GraphicsUnit.Point, 204);
-            label2.Location = new Point(435, 17);
+            label2.Location = new Point(223, 58);
             label2.Name = "label2";
             label2.Size = new Size(78, 15);
             label2.TabIndex = 5;
@@ -106,20 +108,22 @@
             // 
             // grpDataInputs
             // 
+            grpDataInputs.BackColor = Color.Linen;
             grpDataInputs.Controls.Add(label5);
             grpDataInputs.Controls.Add(cmbCompareCity);
             grpDataInputs.Controls.Add(btnResetAll);
             grpDataInputs.Controls.Add(label3);
+            grpDataInputs.Controls.Add(label2);
             grpDataInputs.Controls.Add(cmbCity);
             grpDataInputs.Controls.Add(dtpEndDate);
             grpDataInputs.Controls.Add(dtpStartDate);
-            grpDataInputs.Controls.Add(label2);
             grpDataInputs.Controls.Add(btnLoadData);
             grpDataInputs.Controls.Add(label1);
+            grpDataInputs.FlatStyle = FlatStyle.System;
             grpDataInputs.Font = new Font("Microsoft Sans Serif", 9F, FontStyle.Regular, GraphicsUnit.Point, 204);
             grpDataInputs.Location = new Point(408, 12);
             grpDataInputs.Name = "grpDataInputs";
-            grpDataInputs.Size = new Size(782, 155);
+            grpDataInputs.Size = new Size(681, 112);
             grpDataInputs.TabIndex = 6;
             grpDataInputs.TabStop = false;
             grpDataInputs.Text = "Data Inputs";
@@ -128,7 +132,7 @@
             // 
             label5.AutoSize = true;
             label5.Font = new Font("Microsoft Sans Serif", 9F, FontStyle.Bold, GraphicsUnit.Point, 204);
-            label5.Location = new Point(6, 62);
+            label5.Location = new Point(223, 20);
             label5.Name = "label5";
             label5.Size = new Size(85, 15);
             label5.TabIndex = 11;
@@ -139,27 +143,28 @@
             cmbCompareCity.DropDownStyle = ComboBoxStyle.DropDownList;
             cmbCompareCity.Font = new Font("Microsoft Sans Serif", 9.75F, FontStyle.Regular, GraphicsUnit.Point, 204);
             cmbCompareCity.FormattingEnabled = true;
-            cmbCompareCity.Location = new Point(6, 80);
+            cmbCompareCity.Location = new Point(314, 17);
             cmbCompareCity.Name = "cmbCompareCity";
-            cmbCompareCity.Size = new Size(209, 24);
+            cmbCompareCity.Size = new Size(162, 24);
             cmbCompareCity.TabIndex = 10;
             // 
             // btnResetAll
             // 
+            btnResetAll.BackColor = Color.MistyRose;
             btnResetAll.Font = new Font("Microsoft Sans Serif", 9F, FontStyle.Bold, GraphicsUnit.Point, 204);
-            btnResetAll.Location = new Point(650, 17);
+            btnResetAll.Location = new Point(579, 16);
             btnResetAll.Name = "btnResetAll";
-            btnResetAll.Size = new Size(121, 116);
+            btnResetAll.Size = new Size(91, 85);
             btnResetAll.TabIndex = 9;
             btnResetAll.Text = "Reset All";
-            btnResetAll.UseVisualStyleBackColor = true;
+            btnResetAll.UseVisualStyleBackColor = false;
             btnResetAll.Click += btnResetAll_Click;
             // 
             // label3
             // 
             label3.AutoSize = true;
             label3.Font = new Font("Microsoft Sans Serif", 9F, FontStyle.Bold, GraphicsUnit.Point, 204);
-            label3.Location = new Point(6, 17);
+            label3.Location = new Point(6, 20);
             label3.Name = "label3";
             label3.Size = new Size(30, 15);
             label3.TabIndex = 8;
@@ -170,36 +175,59 @@
             cmbCity.DropDownStyle = ComboBoxStyle.DropDownList;
             cmbCity.Font = new Font("Microsoft Sans Serif", 9.75F, FontStyle.Regular, GraphicsUnit.Point, 204);
             cmbCity.FormattingEnabled = true;
-            cmbCity.Location = new Point(6, 35);
+            cmbCity.Location = new Point(55, 17);
             cmbCity.Name = "cmbCity";
-            cmbCity.Size = new Size(209, 24);
+            cmbCity.Size = new Size(162, 24);
             cmbCity.TabIndex = 7;
             // 
             // dtpEndDate
             // 
-            dtpEndDate.Location = new Point(435, 36);
+            dtpEndDate.Location = new Point(223, 80);
             dtpEndDate.Name = "dtpEndDate";
-            dtpEndDate.Size = new Size(209, 21);
+            dtpEndDate.Size = new Size(253, 21);
             dtpEndDate.TabIndex = 6;
             dtpEndDate.Value = new DateTime(2025, 1, 31, 0, 0, 0, 0);
             // 
             // pnlChart
             // 
-            pnlChart.Location = new Point(6, 22);
+            pnlChart.Location = new Point(6, 46);
             pnlChart.Name = "pnlChart";
-            pnlChart.Size = new Size(638, 315);
+            pnlChart.Size = new Size(664, 337);
             pnlChart.TabIndex = 7;
+            // 
+            // cmbChartMode
+            // 
+            cmbChartMode.DropDownStyle = ComboBoxStyle.DropDownList;
+            cmbChartMode.FormattingEnabled = true;
+            cmbChartMode.Location = new Point(96, 22);
+            cmbChartMode.Name = "cmbChartMode";
+            cmbChartMode.Size = new Size(180, 23);
+            cmbChartMode.TabIndex = 9;
+            cmbChartMode.SelectedIndexChanged += cmbChartMode_SelectedIndexChanged;
+            // 
+            // btnResetZoom
+            // 
+            btnResetZoom.BackColor = Color.MistyRose;
+            btnResetZoom.Font = new Font("Microsoft Sans Serif", 9F, FontStyle.Bold, GraphicsUnit.Point, 204);
+            btnResetZoom.Location = new Point(482, 22);
+            btnResetZoom.Name = "btnResetZoom";
+            btnResetZoom.Size = new Size(188, 23);
+            btnResetZoom.TabIndex = 8;
+            btnResetZoom.Text = "Reset Zoom";
+            btnResetZoom.UseVisualStyleBackColor = false;
+            btnResetZoom.Click += btnResetZoom_Click;
             // 
             // grpDayChart
             // 
-            grpDayChart.Controls.Add(label4);
-            grpDayChart.Controls.Add(cmbChartMode);
+            grpDayChart.BackColor = Color.Linen;
             grpDayChart.Controls.Add(btnResetZoom);
+            grpDayChart.Controls.Add(cmbChartMode);
+            grpDayChart.Controls.Add(label4);
             grpDayChart.Controls.Add(pnlChart);
             grpDayChart.Font = new Font("Microsoft Sans Serif", 9F, FontStyle.Regular, GraphicsUnit.Point, 204);
-            grpDayChart.Location = new Point(408, 173);
+            grpDayChart.Location = new Point(408, 148);
             grpDayChart.Name = "grpDayChart";
-            grpDayChart.Size = new Size(783, 343);
+            grpDayChart.Size = new Size(681, 402);
             grpDayChart.TabIndex = 8;
             grpDayChart.TabStop = false;
             grpDayChart.Text = "Day Chart";
@@ -208,69 +236,53 @@
             // 
             label4.AutoSize = true;
             label4.Font = new Font("Microsoft Sans Serif", 9F, FontStyle.Bold, GraphicsUnit.Point, 204);
-            label4.Location = new Point(650, 22);
+            label4.Location = new Point(9, 25);
             label4.Name = "label4";
             label4.Size = new Size(81, 15);
             label4.TabIndex = 10;
             label4.Text = "Chart Mode";
             // 
-            // cmbChartMode
-            // 
-            cmbChartMode.DropDownStyle = ComboBoxStyle.DropDownList;
-            cmbChartMode.FormattingEnabled = true;
-            cmbChartMode.Location = new Point(650, 40);
-            cmbChartMode.Name = "cmbChartMode";
-            cmbChartMode.Size = new Size(121, 23);
-            cmbChartMode.TabIndex = 9;
-            cmbChartMode.SelectedIndexChanged += cmbChartMode_SelectedIndexChanged;
-            // 
-            // btnResetZoom
-            // 
-            btnResetZoom.Font = new Font("Microsoft Sans Serif", 9F, FontStyle.Bold, GraphicsUnit.Point, 204);
-            btnResetZoom.Location = new Point(650, 147);
-            btnResetZoom.Name = "btnResetZoom";
-            btnResetZoom.Size = new Size(121, 190);
-            btnResetZoom.TabIndex = 8;
-            btnResetZoom.Text = "Reset Zoom";
-            btnResetZoom.UseVisualStyleBackColor = true;
-            btnResetZoom.Click += btnResetZoom_Click;
-            // 
             // tlpDataCoverage
             // 
+            tlpDataCoverage.BackColor = Color.Linen;
             tlpDataCoverage.ColumnCount = 1;
             tlpDataCoverage.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
             tlpDataCoverage.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            tlpDataCoverage.Controls.Add(dccPrimary, 0, 0);
             tlpDataCoverage.Controls.Add(dccComparison, 0, 1);
-            tlpDataCoverage.Location = new Point(12, 262);
+            tlpDataCoverage.Controls.Add(dccPrimary, 0, 0);
+            tlpDataCoverage.Location = new Point(12, 302);
             tlpDataCoverage.Name = "tlpDataCoverage";
             tlpDataCoverage.RowCount = 2;
             tlpDataCoverage.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
             tlpDataCoverage.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
-            tlpDataCoverage.Size = new Size(390, 248);
+            tlpDataCoverage.Size = new Size(368, 248);
             tlpDataCoverage.TabIndex = 9;
-            // 
-            // dccPrimary
-            // 
-            dccPrimary.Font = new Font("Microsoft Sans Serif", 9F, FontStyle.Regular, GraphicsUnit.Point, 204);
-            dccPrimary.Location = new Point(3, 3);
-            dccPrimary.Name = "dccPrimary";
-            dccPrimary.Size = new Size(384, 118);
-            dccPrimary.TabIndex = 0;
             // 
             // dccComparison
             // 
+            dccComparison.BackColor = Color.Linen;
             dccComparison.Font = new Font("Microsoft Sans Serif", 9F, FontStyle.Regular, GraphicsUnit.Point, 204);
+            dccComparison.ImeMode = ImeMode.NoControl;
             dccComparison.Location = new Point(3, 127);
             dccComparison.Name = "dccComparison";
-            dccComparison.Size = new Size(384, 118);
+            dccComparison.Size = new Size(362, 118);
             dccComparison.TabIndex = 1;
+            // 
+            // dccPrimary
+            // 
+            dccPrimary.BackColor = Color.Linen;
+            dccPrimary.Font = new Font("Microsoft Sans Serif", 9F, FontStyle.Regular, GraphicsUnit.Point, 204);
+            dccPrimary.Location = new Point(3, 3);
+            dccPrimary.Name = "dccPrimary";
+            dccPrimary.Size = new Size(362, 118);
+            dccPrimary.TabIndex = 0;
             // 
             // Form1
             // 
             AutoScaleDimensions = new SizeF(7F, 15F);
             AutoScaleMode = AutoScaleMode.Font;
-            ClientSize = new Size(1202, 527);
+            BackColor = Color.Snow;
+            ClientSize = new Size(1102, 562);
             Controls.Add(tlpDataCoverage);
             Controls.Add(grpDayChart);
             Controls.Add(grpDataInputs);
