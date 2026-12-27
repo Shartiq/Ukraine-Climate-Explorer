@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="44" viewBox="0 0 1200 44" role="img" aria-label="Air temperature scale from minus 20 to plus 40 degrees Celsius">
+  <defs>
+    <linearGradient id="t" x1="0" x2="1" y1="0" y2="0">
+      <stop offset="0" stop-color="#4F5BE0"/>
+      <stop offset=".17" stop-color="#5AA5F5"/>
+      <stop offset=".33" stop-color="#6FD0DC"/>
+      <stop offset=".5" stop-color="#93DCA0"/>
+      <stop offset=".67" stop-color="#F0CF5C"/>
+      <stop offset=".83" stop-color="#FF9238"/>
+      <stop offset="1" stop-color="#E5484D"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="8" width="1192" height="6" rx="3" fill="url(#t)"/>
+  <g fill="#7D8899" font-family="'JetBrains Mono',ui-monospace,Consolas,Menlo,monospace" font-size="13">
+    <text x="4" y="36">-20</text>
+    <text x="202" y="36" text-anchor="middle">-10</text>
+    <text x="401" y="36" text-anchor="middle">0</text>
+    <text x="600" y="36" text-anchor="middle">+10</text>
+    <text x="799" y="36" text-anchor="middle">+20</text>
+    <text x="998" y="36" text-anchor="middle">+30</text>
+    <text x="1196" y="36" text-anchor="end">+40 °C</text>
+  </g>
+</svg>
