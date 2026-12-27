@@ -52,32 +52,31 @@ No account and no API key needed.
 
 ## The four screens
 
-> [!NOTE]
-> The images below are the interface designs, filled with sample data. The running app shows live NASA POWER data, and some details differ.
+These are screenshots of the running app with live NASA POWER data.
 
 ### Explore
 
-<img src="docs/images/explore.png" alt="Explore: dark map with a place card, a temperature chart and the results panel" width="100%">
+<img src="docs/images/explore.png" alt="Explore: a map of Ukraine with Kyiv and Poltava selected, a chart of their temperature difference and the results panel" width="100%">
 
 The map is the starting point. Left-click sets the first location, right-click adds a second one to compare. The chart switches between **Daily**, **Weekly**, **Monthly** and **Difference**, and the panel on the right shows data coverage next to the results.
 
 ### Analyze
 
-<img src="docs/images/analyze.png" alt="Analyze: Kyiv and Dnipro compared by temperature, precipitation and other metrics" width="100%">
+<img src="docs/images/analyze.png" alt="Analyze: Kyiv and Poltava compared by daily precipitation and other metrics for 2025" width="100%">
 
 Two places, one screen. Choose temperature, precipitation, wind or solar energy, then group it by day, month, season or year. Each chart zooms and pans on its own.
 
 ### Trends
 
-<img src="docs/images/trends.png" alt="Trends: annual temperature trend and anomalies for Lviv" width="100%">
+<img src="docs/images/trends.png" alt="Trends: annual temperature trend and anomalies for Cherkasy, 2006 to 2025" width="100%">
 
 Yearly means with a fitted line on top, anomalies below. It opens on 1996–2025 against a 1991–2020 baseline, and you can change both, along with the metric and the season. The two charts share one time axis, so they always zoom together.
 
 ### Saved
 
-<img src="docs/images/saved.png" alt="Saved: a grid of saved studies with chart previews" width="100%">
+<img src="docs/images/saved.png" alt="Saved: the empty Saved Locations tab with a button that leads to Explore" width="100%">
 
-A library of your studies and places, with chart previews, search, filters and sorting. Opening a study brings back its locations, period and settings.
+A library of your studies and places, with chart previews, search, filters and sorting. Opening a study brings back its locations, period and settings. While a tab is empty, it points you to the map.
 
 <img src="docs/images/legend.svg" alt="" width="100%">
 
