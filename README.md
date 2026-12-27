@@ -1,108 +1,255 @@
-# Ukraine Climate Explorer
+<p align="center">
+  <img src="docs/images/cover.png" alt="Ukraine Climate Explorer: a year of daily temperatures drawn as a sun over a dark map" width="100%">
+</p>
 
-Приложение для Windows на Rust и egui. Выберите точку на карте Украины, найдите адрес или сравните два места по данным NASA POWER. Можно смотреть многолетние тренды температуры, осадков, ветра и солнечной энергии, сохранять исследования и выгружать измерения в CSV.
+<h1 align="center">Ukraine Climate Explorer</h1>
 
-## Сборка и запуск
+<p align="center">
+  Pick any point in Ukraine and see its climate: one day, one season or thirty years.<br>
+  A native Windows app in Rust, powered by open NASA data.
+</p>
 
-Установите [Rust stable](https://rustup.rs/) для Windows с инструментами MSVC и компонентами C++ из Visual Studio Build Tools. Из корня репозитория выполните
+<p align="center">
+  <img src="https://img.shields.io/badge/Rust-2024_edition-E8B43A?style=flat-square&labelColor=0A0D12" alt="Rust, 2024 edition">
+  <img src="https://img.shields.io/badge/UI-egui_0.31-5BD2E9?style=flat-square&labelColor=0A0D12" alt="egui 0.31">
+  <img src="https://img.shields.io/badge/Platform-Windows-5EA3FF?style=flat-square&labelColor=0A0D12" alt="Windows">
+  <img src="https://img.shields.io/badge/Data-NASA_POWER-FF9238?style=flat-square&labelColor=0A0D12" alt="NASA POWER data">
+  <a href="LICENSE.txt"><img src="https://img.shields.io/badge/License-MIT-3DD599?style=flat-square&labelColor=0A0D12" alt="MIT license"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Shartiq/Ukraine-Climate-Explorer/releases/latest"><b>Download for Windows</b></a>
+</p>
+
+<p align="center">
+  <b>English</b> · <a href="README.uk.md">Українська</a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#the-four-screens">Screens</a> ·
+  <a href="#controls">Controls</a> ·
+  <a href="#data">Data</a> ·
+  <a href="#under-the-hood">Under the hood</a> ·
+  <a href="#before-and-after">Before and after</a> ·
+  <a href="#credits">Credits</a>
+</p>
+
+<img src="docs/images/legend.svg" alt="" width="100%">
+
+## What it does
+
+| Feature | What you get |
+|---|---|
+| **Any point, not just cities** | Click the map, search for a street address, or choose one of 50 built-in cities. |
+| **Two places side by side** | Compare averages, extremes, frost days and rainfall, or plot the daily difference. |
+| **Long-term trends** | Linear trend per decade, R², yearly anomalies against a baseline you choose, and a breakdown by season. |
+| **Honest about gaps** | Missing days are counted and shown. They never slip into an average as zeros. |
+| **From country to street** | An offline overview map of Ukraine that zooms smoothly into OpenStreetMap streets. |
+| **Yours to keep** | Save studies and places, or export the daily measurements to CSV. |
+
+No account and no API key needed.
+
+## The four screens
+
+> [!NOTE]
+> The images below are the interface designs, filled with sample data. The running app shows live NASA POWER data, and some details differ.
+
+### Explore
+
+<img src="docs/images/explore.png" alt="Explore: dark map with a place card, a temperature chart and the results panel" width="100%">
+
+The map is the starting point. Left-click sets the first location, right-click adds a second one to compare. The chart switches between **Daily**, **Weekly**, **Monthly** and **Difference**, and the panel on the right shows data coverage next to the results.
+
+### Analyze
+
+<img src="docs/images/analyze.png" alt="Analyze: Kyiv and Dnipro compared by temperature, precipitation and other metrics" width="100%">
+
+Two places, one screen. Choose temperature, precipitation, wind or solar energy, then group it by day, month, season or year. Each chart zooms and pans on its own.
+
+### Trends
+
+<img src="docs/images/trends.png" alt="Trends: annual temperature trend and anomalies for Lviv" width="100%">
+
+Yearly means with a fitted line on top, anomalies below. It opens on 1996–2025 against a 1991–2020 baseline, and you can change both, along with the metric and the season. The two charts share one time axis, so they always zoom together.
+
+### Saved
+
+<img src="docs/images/saved.png" alt="Saved: a grid of saved studies with chart previews" width="100%">
+
+A library of your studies and places, with chart previews, search, filters and sorting. Opening a study brings back its locations, period and settings.
+
+<img src="docs/images/legend.svg" alt="" width="100%">
+
+## Quick start
+
+**Just want to use it?** Download `UkraineClimateExplorer.exe` from the [latest release](https://github.com/Shartiq/Ukraine-Climate-Explorer/releases/latest) and run it. There is no installer, and you do not need Rust or .NET.
+
+### Build from source
+
+You need Windows, [stable Rust](https://rustup.rs/) 1.88 or newer with the MSVC toolchain, and the C++ components from Visual Studio Build Tools.
 
 ```powershell
+git clone https://github.com/Shartiq/Ukraine-Climate-Explorer.git
+cd Ukraine-Climate-Explorer
 cargo run --release --locked
 ```
 
-При первой сборке Cargo скачает зависимости. Для сборки без запуска выполните `cargo build --release --locked`. Готовое приложение `target\release\UkraineClimateExplorer.exe` можно запускать без установленного Rust или .NET.
+Cargo downloads the dependencies on the first build. To build without running:
 
-## Интерфейс
+```powershell
+cargo build --release --locked
+```
 
-Интерфейс основан на шести фреймах страницы Design файла UCE. Базовый размер
-рабочей области составляет 1440 × 900. Карта, панели и графики подстраиваются под размер окна.
-За верхнюю панель можно перетащить окно. Двойной щелчок по ней разворачивает
-окно или восстанавливает его размер. F11 скрывает панель в полноэкранном режиме
-и возвращает её при выходе из него.
+The result is `target\release\UkraineClimateExplorer.exe`. Maps, fonts and icons are embedded in it, so it runs on a machine without Rust or .NET.
 
-При смене экрана панели плавно увеличиваются, затем внутри них появляются
-поля, кнопки и строки результатов. Линии графиков прорисовываются
-слева направо, столбцы растут от нулевой отметки. В Trends прорисовка
-каждого графика занимает 1,55 секунды. При смене показателя
-в Analyze перерисовывается соответствующий график. Панель навигации остаётся
-на месте.
+### Your first minute in the app
 
-## Работа с приложением
+1. Click a point on the map, or press <kbd>Ctrl</kbd>+<kbd>F</kbd> and type an address, for example `Львів, площа Ринок, 1`.
+2. Right-click another point if you want a comparison.
+3. Choose a period and press **Load Data**.
+4. Press **Show charts** to continue in Analyze.
 
-Списки открываются рядом с полем или кнопкой. У нижнего края они раскрываются вверх.
-Галочка обозначает текущий выбор. Чтобы закрыть список, нажмите Escape,
-повторно нажмите на поле или щёлкните за пределами списка. Для смены поля
-достаточно одного щелчка. В календаре нажмите на название месяца для выбора года.
-Периоды и даты сохраняются после нажатия Apply.
+## Controls
 
-- **Explore** открывается без выбранных мест и показателей. Начальный период — 2025 год. Нажмите на
-  любое место в пределах Украины для выбора основной точки. Правая кнопка задаёт вторую
-  точку для сравнения. Нажатие на маркер или подпись выбирает город из списка
-  50 городов. Удерживайте Shift для выбора точных координат даже поверх метки.
-  Кнопка со стрелками меняет основную и вторую точки местами. В поле Compare to выберите None для
-  анализа одной точки. Встроенный список городов доступен без интернета.
-- Нажмите **Search address** или **Ctrl+F**, введите населённый пункт, улицу и
-  при необходимости номер дома, например «Львів, площа Ринок, 1». Нажмите Enter
-  или Search и выберите результат. Поиск также доступен через Location, Compare to
-  и в Trends. Для неоднозначных названий указывайте область или район.
-- При щелчке по карте приложение ищет ближайший адрес и оставляет маркер на
-  выбранных координатах. Полный адрес виден при наведении на маркер или поле
-  выбора. Если адрес неизвестен или сервис недоступен, остаются координаты.
-  Повторный щелчок по такой точке повторяет запрос. Номера домов могут отсутствовать
-  или относиться к соседнему зданию. Анализ использует координаты маркера.
-- **Streets** приближает выбранное место до улиц. Колесо мыши меняет масштаб
-  под курсором. Кнопки +/− плавно меняют масштаб вокруг видимой выбранной точки.
-  Карту можно перетаскивать. Fit map и двойной
-  щелчок возвращают обзор. Нажатие на активный компас или Map only скрывает панели.
-- Выберите период и нажмите **Load Data** для загрузки в Explore или **Show charts**
-  для перехода к анализу с загрузкой. На шкале отображается средняя температура
-  в основной точке за загруженный период. Выбранная точка также доступна в Trends.
-  NASA POWER получает координаты выбранного места. Пространственное разрешение
-  климатических данных определяется сеткой модели, поэтому соседние улицы могут
-  иметь одинаковые значения.
-- В Chart mode доступны Daily, Weekly, Monthly и Difference. Разность доступна для двух точек.
-  Наведите курсор на точку для просмотра температуры. Колесо мыши меняет масштаб,
-  перетаскивание сдвигает период. Двойной щелчок или Reset zoom возвращает полный диапазон.
-  Щелчок по логотипу UCE сбрасывает выбор в Explore, Analyze и Trends.
-- **Analyze** сравнивает средние значения по дням, месяцам, сезонам или годам.
-  Нижняя диаграмма показывает суммы осадков за месяцы выбранного периода.
-  Масштаб каждого графика меняется независимо. Прокрутите колесо над нужной датой
-  или нажмите +/− для масштабирования вокруг центра. Перетащите график по горизонтали.
-  Двойной щелчок или Reset zoom возвращает полный период.
-- **Trends** показывает линейный тренд средних значений по календарным годам
-  и отклонения от среднего за базовый период. По умолчанию место не выбрано. Начальный период — 1996–2025 годы
-  с базовым периодом 1991–2020. Можно изменить периоды, показатель и сезон.
-  Наведите курсор на нужный год и прокрутите колесо. Линия и столбцы меняют масштаб
-  синхронно. Кнопки +/− меняют масштаб вокруг середины видимого периода.
-  Перетаскивайте любой график по горизонтали. Двойной щелчок или Reset zoom
-  плавно возвращает полный диапазон. Линия тренда и статистика справа рассчитываются
-  за весь период анализа при любом увеличении.
-  Декабрь, январь и февраль группируются в пределах одного календарного года.
-  Rising и Falling обозначают знак наклона. Расчёт не проверяет статистическую значимость.
-- **Saved** хранит параметры исследований, миниатюры и места. Чтобы сохранить исследование,
-  нажмите закладку, для места нажмите значок метки над графиком Explore. Открытие сохранённого
-  запроса может потребовать повторной загрузки данных. Библиотека хранится в
-  `%LOCALAPPDATA%\Ukraine Climate Explorer`.
-- В **Analyze** и **Trends** при экспорте выберите папку и имя CSV в окне Windows.
-  В таблицу попадут адрес или название города, координаты и дневные значения.
-  После сохранения **Open folder** открывает папку в Проводнике, а **Copy path**
-  копирует полный путь к файлу.
+| Action | Input |
+|---|---|
+| Choose the first location | Left-click the map |
+| Choose the location to compare | Right-click the map |
+| Pick exact coordinates, even over a city label | <kbd>Shift</kbd> + click |
+| Search for an address | <kbd>Ctrl</kbd>+<kbd>F</kbd> |
+| Zoom the map or a chart at the cursor | Mouse wheel |
+| Move the map or a chart | Drag |
+| Return to the full view | Double-click |
+| Close a menu | <kbd>Esc</kbd> |
+| Hide or show the panels on the map | Click the active compass icon, or **Map only** |
+| Full screen | <kbd>F11</kbd> |
+| Reset Explore, Analyze and Trends | Click the UCE logo |
 
-## Данные и ресурсы
+<img src="docs/images/legend.svg" alt="" width="100%">
 
-Снимки ответов NASA POWER Daily API в `assets/lviv.json`, `assets/kyiv.json` и
-`assets/trend.json` используются для соответствующих сохранённых исследований.
-При запуске и сбросе приложения данные не загружаются. Обновление
-выполняется через https://power.larc.nasa.gov/api/temporal/daily/point с параметрами
-T2M, PRECTOTCORR, WS2M, ALLSKY_SFC_SW_DWN и RH2M. Пропуски исключаются из средних.
-Солнечная энергия измеряется в кВт·ч/м² за день.
+## Data
 
-Знак UCE, пиктограммы и иллюстрация пустой библиотеки извлечены из исходного
-файла Figma. Лицензии Manrope, Inter и JetBrains Mono находятся в `assets/*OFL.txt`.
+Climate data comes from the [NASA POWER Daily API](https://power.larc.nasa.gov/).
 
-## Проверка
+| Metric | NASA parameter | Unit |
+|---|---|---|
+| Air temperature at 2 m, daily mean | `T2M` | °C |
+| Precipitation | `PRECTOTCORR` | mm/day |
+| Wind speed at 2 m | `WS2M` | m/s |
+| Solar energy | `ALLSKY_SFC_SW_DWN` | kWh/m²/day |
+| Relative humidity at 2 m | `RH2M` | % |
 
-После первой сборки выполните из корня репозитория
+**Read this before drawing conclusions**
+
+- POWER is a gridded model, not a network of street-level weather stations. Neighbouring streets can return identical values.
+- Temperature is the **daily mean**. "Minimum" is therefore the coldest day on average, not the lowest reading at night. Frost days and days above 30 °C are counted from daily means too.
+- "Rising" and "Falling" in Trends describe the sign of the slope. The app does not test statistical significance.
+
+<details>
+<summary><b>How the numbers are calculated</b></summary>
+
+<br>
+
+- NASA marks a missing reading as `-999`. It becomes an empty value before any calculation and is left out of averages.
+- If two days share the same extreme, the earlier one is kept. Exactly 0 °C does not count as frost.
+- **Difference** is the second location minus the first. If either side has no reading for a day, that day stays empty.
+- A week starts on Monday and a month on the 1st. Averages use only the days available within the chosen period.
+- A rainy day has at least 1 mm of precipitation.
+- The trend is an ordinary least squares line through the yearly means, shown as change per decade. Zooming the chart does not change the trend or the statistics.
+- Winter groups January, February and December of the **same** calendar year.
+
+</details>
+
+<details>
+<summary><b>CSV export format</b></summary>
+
+<br>
+
+One row per location per day, with an empty cell for a missing reading:
+
+```csv
+City,Latitude,Longitude,Date,T2M_C,Precip_mm,Wind_m_s,Solar_kWh_m2,Humidity_pct
+```
+
+For a custom point, `City` holds the address, or the coordinates if no address was found.
+
+</details>
+
+### Offline use and privacy
+
+| Feature | Internet | What leaves your computer |
+|---|---|---|
+| Overview map and the list of 50 cities | Not needed | Nothing |
+| Saved studies and places | To reload climate data | Stored locally in `%LOCALAPPDATA%\Ukraine Climate Explorer` |
+| Climate data | Needed | Coordinates and dates, to NASA POWER |
+| Address search and lookup | Needed | Search text or coordinates, to [Photon](https://github.com/komoot/photon) |
+| Street map | Needed for new areas | Requests for the visible tiles, to OpenStreetMap |
+
+Street tiles are cached on disk. After seven days the app tries to refresh them, and it keeps using the old ones if the network is down. To use your own Photon-compatible server, set the `UCE_PHOTON_URL` environment variable.
+
+<img src="docs/images/legend.svg" alt="" width="100%">
+
+## Under the hood
+
+```mermaid
+flowchart LR
+    NASA[NASA POWER] --> data
+    Photon[Photon] --> address
+    OSM[OpenStreetMap tiles] --> streets
+
+    subgraph app [Ukraine Climate Explorer]
+        data[data.rs<br>loading and parsing] --> core[lib.rs<br>climate statistics]
+        core --> screens[Explore · Analyze<br>Trends · Saved]
+        address[address.rs<br>address search] --> screens
+        streets[streets.rs<br>tiles and cache] --> map[map.rs<br>map and camera]
+        map --> screens
+    end
+
+    screens --> csv[(CSV)]
+    screens --> json[(saved.json)]
+```
+
+The statistics in `lib.rs` know nothing about the network or the interface, so they can be tested on their own. Loading runs on background threads, which keeps the window responsive.
+
+<details>
+<summary><b>Project structure</b></summary>
+
+<br>
+
+```text
+Ukraine-Climate-Explorer
+├── src
+│   ├── main.rs         app state, navigation, frame loop
+│   ├── lib.rs          statistics, averages, differences
+│   ├── data.rs         NASA POWER client, cities, locations
+│   ├── explore.rs      Explore screen
+│   ├── analytics.rs    Analyze and Trends screens
+│   ├── library.rs      Saved screen, storage, CSV export
+│   ├── map.rs          projection, camera, markers
+│   ├── streets.rs      OpenStreetMap tiles and cache
+│   ├── address.rs      address search and lookup
+│   ├── border.rs       "is this point in Ukraine?"
+│   ├── chart.rs        temperature chart
+│   ├── zoom.rs         shared zoom and pan for charts
+│   ├── dropdown.rs     menus and calendar
+│   ├── motion.rs       animation
+│   ├── theme.rs        colours, fonts, glass panels
+│   ├── window.rs       custom title bar
+│   ├── notice.rs       messages
+│   └── files.rs        Windows file dialogs
+├── tests               reference cases for the calculations
+├── tools/map.py        rebuilds the map layers
+├── assets              maps, fonts, icons, archived NASA responses
+└── docs/images         images for this README
+```
+
+</details>
+
+<details>
+<summary><b>Tests and code checks</b></summary>
+
+<br>
 
 ```powershell
 cargo test --locked --offline
@@ -110,75 +257,77 @@ cargo fmt --check
 cargo clippy --locked --offline --all-targets -- -D warnings
 ```
 
-Локальные тесты проверяют интерфейс, карту, экспорт CSV, обработку ответов NASA и расчёты по 16 эталонным примерам в `tests/*.tsv`. Для отдельной проверки доступности и ответов NASA POWER и Photon выполните `cargo test --locked -- --ignored --test-threads=1`.
+Run them after the first build. The tests cover the interface, the map, CSV export, parsing of NASA responses, and the calculations against 16 reference cases in `tests/*.tsv`.
 
-В TSV идут имя примера, пары дата=значение и поля
-результата. Пустое значение обозначает пропуск. В примерах сравнения после
-имени идут данные первого города, второго города и разности. Пустой результат обозначен `[]`.
+Four more tests call the live NASA POWER and Photon services and are skipped by default:
 
-## Правила расчётов
+```powershell
+cargo test --locked -- --ignored --test-threads=1
+```
 
-- Вход состоит из уникальных дат yyyyMMdd в исходном порядке и конечных значений
-  в °C. В слое NASA значение -999 преобразуется в пропуск до расчётов.
-- При равных экстремумах сохраняется первая встреченная дата. Ноль не считается
-  морозом. При отсутствии данных возвращается ошибка `NoValidData`.
-- Тест допускает абсолютное отклонение среднего менее 1e-10 °C.
-  Остальные поля сравниваются точно.
-- Разность равна температуре второго города минус температура первого.
-  Сначала идут даты первого города, затем оставшиеся даты второго в исходном порядке.
-  Если хотя бы для одного города нет даты или измерения, результат за день равен `None`.
+In the TSV files each row is a case name, `date=value` pairs and the expected result. An empty value means a missing reading, and `[]` means an empty result.
 
-- Неделя начинается в понедельник, месяц начинается первого числа.
-  В средние входят только доступные измерения за выбранный период.
+</details>
 
-## Карта Украины
+<details>
+<summary><b>Map layers and how to rebuild them</b></summary>
 
-Поиск и определение адресов используют [Photon](https://github.com/komoot/photon)
-на данных [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
-Для новых запросов нужен интернет. Photon получает подтверждённый текст поиска
-или координаты выбранной точки. Результаты кэшируются в памяти на время сеанса.
-Сохранённые исследования и места включают адрес, если он уже определён.
-Свой совместимый сервер можно задать переменной окружения `UCE_PHOTON_URL`.
+<br>
 
-Выбор обеих точек, результаты поиска, открытие старых записей и запросы
-климатических данных проверяются по встроенному контуру Украины, включая Крым.
-Контур выгружается в `assets/ukraine.bin` той же программой `tools/map.py`.
-Параметр `--border-only` пересобирает только контур. Для береговой линии
-Natural Earth используется допуск 0,0015° в пределах границ geoBoundaries.
-На побережье и у границы возможны погрешности картографических данных.
+The overview map is a set of local raster layers, 2048 × 1280 and 4096 × 2560, in Web Mercator. Borders, roads and rivers are simplified for that scale. The map is not meant for navigation and does not show the current situation on the ground.
 
-При приближении приложение запрашивает видимые фрагменты карты у
-[OpenStreetMap](https://www.openstreetmap.org/copyright) с учётом
-[условий сервиса](https://operations.osmfoundation.org/policies/tiles/).
-Выбор детализации учитывает физическое разрешение экрана и масштаб Windows.
-Уличный слой поддерживает уровни до z19. При достижении предельного уровня
-увеличение изображения не добавляет новых объектов. Для новых участков требуется интернет.
-Кэш в `%LOCALAPPDATA%\Ukraine Climate Explorer\osm` используется семь дней до
-обновления и остаётся доступным при сбое сети. Обзорная карта работает офлайн.
-При масштабировании карта сразу читает сохранённые фрагменты, начиная с области
-под курсором. Новые фрагменты загружаются из сети только для видимой части
-целевого уровня. Пока они загружаются, карта использует доступные соседние
-уровни детализации. Скорость первого просмотра зависит от подключения.
+A location must fall inside the built-in outline of Ukraine, which includes Crimea. Small errors are possible along the coast and the border.
 
-Приложение использует локальные растровые слои 2048 × 1280 и 4096 × 2560
-в проекции Web Mercator. Границы, дороги и гидрография обобщены для обзорного
-масштаба. Карта не предназначена для навигации или отображения текущей обстановки.
-Первые семь идентификаторов городов сохранены для совместимости с библиотекой.
+You do not need Python for a normal build. To reproduce the layers:
 
-- Границы взяты из [geoBoundaries UKR ADM1](https://www.geoboundaries.org/api/current/gbOpen/UKR/ADM1/),
-  набор UKR-ADM1-14850775 за 2017 год. © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright),
-  Wambacher, [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/).
-  Полигоны обрезаны по линии суши Natural Earth и перепроецированы.
-- Суша, дороги, реки, озёра и внешние границы взяты из [Natural Earth 1:10m](https://www.naturalearthdata.com/about/terms-of-use/),
-  public domain. Контур Каховского водохранилища исключён из заливки озёр.
-- Координаты дополнительных городов взяты из [GeoNames cities15000](https://download.geonames.org/export/dump/cities15000.zip),
-  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Выбраны 43 записи Украины,
-  подписи и транслитерация адаптированы для приложения.
+1. Install Shapely and Pillow.
+2. Put the geoBoundaries file in a folder as [`ukr.json`](https://www.geoboundaries.org/data/snapshots/1c423398df24ddf6e730b116567d2181c9782778d0459c3f3b76ca2f9f12b6bc/gbOpen/UKR/ADM1/geoBoundaries-UKR-ADM1.geojson).
+3. Add five [Natural Earth files](https://github.com/nvkelso/natural-earth-vector/tree/master/geojson): `ne_10m_{land,roads,rivers_lake_centerlines,lakes,admin_0_boundary_lines_land}.geojson`. Remove the `ne_10m_` prefix and change the extension to `.json`.
+4. Run `python tools/map.py <folder>`. Add `--border-only` to rebuild just the outline.
 
-Для обычной сборки Python и загрузка карт не требуются. Чтобы воспроизвести слои,
-установите Shapely и Pillow и передайте в `python tools/map.py <папка>` путь к каталогу
-с [ukr.json](https://www.geoboundaries.org/data/snapshots/1c423398df24ddf6e730b116567d2181c9782778d0459c3f3b76ca2f9f12b6bc/gbOpen/UKR/ADM1/geoBoundaries-UKR-ADM1.geojson) и пятью файлами
-[Natural Earth GeoJSON](https://github.com/nvkelso/natural-earth-vector/tree/master/geojson).
-Из имён `ne_10m_{land,roads,rivers_lake_centerlines,lakes,admin_0_boundary_lines_land}.geojson`
-уберите префикс `ne_10m_` и замените расширение на `.json`.
-Скрипт проверяет принадлежность городов регионам, затем обновляет PNG в `assets`.
+</details>
+
+<img src="docs/images/legend.svg" alt="" width="100%">
+
+## Before and after
+
+The project started in November 2026 as a C# Windows Forms app. It already loaded NASA data, compared two cities and counted missing days. It just looked like this:
+
+<img src="docs/images/before.png" alt="The original Windows Forms version, with stock controls and pastel panels" width="100%">
+
+Then came a full redesign in Figma and a rewrite in Rust.
+
+| | Before | Now |
+|---|---|---|
+| **Built with** | C#, Windows Forms | Rust, egui |
+| **Locations** | A list of cities | Any point in Ukraine, address search, 50 cities |
+| **Metrics** | Temperature | Temperature, precipitation, wind, solar energy, humidity |
+| **Screens** | One window | Explore, Analyze, Trends, Saved |
+| **Look** | Stock controls | A dark map under glass panels |
+
+<p align="center">
+  <img src="docs/images/layers.png" alt="Exploded view of the interface: the map, the marker layer and the glass panels" width="85%">
+</p>
+
+Gold always means the first location and cyan the second. Text is set in Manrope, numbers in JetBrains Mono.
+
+## Credits
+
+| Role | Name |
+|---|---|
+| **Idea and code** | Tymofii Sharaburin |
+| **Design** | Oleg Samarsky, in collaboration with Claude (Anthropic) |
+
+### Sources and licenses
+
+The code is released under the [MIT License](LICENSE.txt). Data and assets keep their own terms.
+
+| Source | Used for | Terms |
+|---|---|---|
+| [NASA POWER](https://power.larc.nasa.gov/) | Climate data | Open data |
+| [OpenStreetMap](https://www.openstreetmap.org/copyright) | Street map, addresses | © OpenStreetMap contributors, ODbL. [Tile usage policy](https://operations.osmfoundation.org/policies/tiles/) |
+| [Photon](https://github.com/komoot/photon) by komoot | Address search | OpenStreetMap data |
+| [geoBoundaries UKR ADM1](https://www.geoboundaries.org/api/current/gbOpen/UKR/ADM1/), 2017 | Region borders | © OpenStreetMap contributors, Wambacher, [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) |
+| [Natural Earth 1:10m](https://www.naturalearthdata.com/about/terms-of-use/) | Land, roads, rivers, lakes | Public domain |
+| [GeoNames](https://download.geonames.org/export/dump/) | Coordinates of 43 cities, labels adapted | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| Manrope, Inter, JetBrains Mono | Fonts | SIL OFL, see `assets/*OFL.txt` |
