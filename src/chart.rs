@@ -18,6 +18,20 @@ mod tests {
     use crate::data::Query;
 
     #[test]
+    fn grid_stays_inside_the_rounded_frame() {
+        let area = Rect::from_min_size(pos2(114., 626.), vec2(372., 171.));
+        let radius = f32::from(PLOT_RADIUS);
+        for edge in 0..=10 {
+            let top = grid_range(area, area.top() + edge as f32);
+            let bottom = grid_range(area, area.bottom() - edge as f32);
+            assert_eq!(top, bottom);
+            let dx = area.left() + radius - (top.start() - 1.);
+            assert!(dx.hypot(radius - edge as f32) <= radius + 0.0001);
+            assert!(((top.start() - area.left()) - (area.right() - top.end())).abs() < 0.0001);
+        }
+    }
+
+    #[test]
     fn renders_every_mode_and_resets_difference_for_one_city() {
         let query = Query {
             primary: crate::data::Location::City(0),
@@ -51,6 +65,18 @@ mod tests {
         assert!(chart.mode == Mode::Daily && chart.timeline.view == Default::default());
     }
 }
+const PLOT_RADIUS: u8 = 10;
+
+// Intersect the grid with the inner edge of the rounded frame, including
+// the zero line when it lies close to a corner.
+fn grid_range(area: Rect, y: f32) -> std::ops::RangeInclusive<f32> {
+    let radius = f32::from(PLOT_RADIUS);
+    let edge = (y - area.top()).min(area.bottom() - y).max(0.);
+    let dy = (radius - edge).max(0.);
+    let inset = radius - (radius * radius - dy * dy).sqrt() + 1.;
+    area.left() + inset..=area.right() - inset
+}
+
 #[derive(Default)]
 pub struct Chart {
     pub mode: Mode,
@@ -117,7 +143,13 @@ impl Chart {
             ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let p = ui.painter_at(outer);
         let area = Rect::from_min_max(outer.min + vec2(57., 28.), outer.max - vec2(23., 34.));
-        p.rect_filled(area, 10, Color32::from_black_alpha(58));
+        p.rect(
+            area,
+            PLOT_RADIUS,
+            Color32::from_black_alpha(58),
+            (1., white(32)),
+            StrokeKind::Inside,
+        );
         let period = match self.mode {
             Mode::Weekly => "weekly",
             Mode::Monthly => "monthly",
@@ -187,16 +219,13 @@ impl Chart {
             }
         };
         let y = |t: f32| area.bottom() - (t - min) * area.height() / (max - min);
-        for k in 0..=16 {
-            p.hline(
-                area.x_range(),
-                area.top() + area.height() * k as f32 / 16.,
-                (1., white(16)),
-            );
+        for k in 1..16 {
+            let row = area.top() + area.height() * k as f32 / 16.;
+            let alpha = if k % 4 == 0 { 37 } else { 16 };
+            p.hline(grid_range(area, row), row, (1., white(alpha)));
         }
         for i in 0..=4 {
             let t = min + (max - min) * i as f32 / 4.;
-            p.hline(area.x_range(), y(t), Stroke::new(1_f32, white(22)));
             p.text(
                 pos2(area.left() - 9., y(t)),
                 Align2::RIGHT_CENTER,
@@ -206,7 +235,11 @@ impl Chart {
             );
         }
         if min < 0. && max > 0. {
-            p.hline(area.x_range(), y(0.), Stroke::new(1_f32, white(42)));
+            p.hline(
+                grid_range(area, y(0.)),
+                y(0.),
+                Stroke::new(1_f32, white(42)),
+            );
         }
         let ticks = (area.width() / 103.).floor().max(1.);
         let step = (span / ticks).round().max(1.) as usize;
@@ -229,7 +262,7 @@ impl Chart {
                 MUTED,
             );
         }
-        let mut clip = area.expand(4.);
+        let mut clip = area;
         clip.max.x = clip.left() + clip.width() * reveal;
         let plot = p.with_clip_rect(clip);
         let hover = pointer.filter(|pos| clip.contains(*pos));

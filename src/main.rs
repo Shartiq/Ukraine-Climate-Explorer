@@ -75,6 +75,7 @@ struct State {
     query: Selection,
     report: Option<Report>,
     chart: Chart,
+    analyze_zoom: [zoom::Timeline; 2],
     pending: Option<Pending>,
     message: Option<Notice>,
     export_requested: bool,
@@ -103,6 +104,7 @@ impl State {
             query: Selection::default(),
             report: None,
             chart,
+            analyze_zoom: Default::default(),
             pending: None,
             message: None,
             export_requested: false,
@@ -152,6 +154,7 @@ impl State {
             }
             Ok(Ok(r)) => {
                 self.chart.reset(r.cities.len() == 2);
+                self.analyze_zoom = Default::default();
                 self.report = Some(r);
             }
         }
@@ -167,6 +170,7 @@ impl State {
         self.trends = analytics::Trends::new();
         self.report = None;
         self.chart = Chart::default();
+        self.analyze_zoom = Default::default();
         self.chart.mode = Mode::Monthly;
         self.camera.reset(false);
         self.compact = false;
@@ -422,6 +426,82 @@ mod tests {
             ));
             assert_eq!(app.state.query, q);
         }
+    }
+    #[test]
+    fn analyze_plots_zoom_at_cursor_pan_and_reset_independently() {
+        let ctx = Context::default();
+        fonts(&ctx);
+        let mut app = Explorer {
+            art: Art::new(&ctx),
+            state: State::new(),
+        };
+        app.state.page = Page::Analyze;
+        let report = data::example();
+        app.state.query = report.query.into();
+        app.state.report = Some(report);
+        let mut frame = |time, events| {
+            let input = RawInput {
+                time: Some(time),
+                events,
+                screen_rect: Some(r(0., 0., 1440., 900.)),
+                ..Default::default()
+            };
+            let _ = ctx.run(window::windowed(&ctx, input), |ctx| app.frame(ctx));
+            app.state.analyze_zoom.map(|z| z.view)
+        };
+        let wheel = Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0., 120.),
+            modifiers: Modifiers::NONE,
+        };
+        let press = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let full = zoom::Axis::default();
+        let line = pos2(603. + 771. * 0.22, 350.);
+        let rain = pos2(601. + 346. * 0.78, 720.);
+        frame(0., vec![]);
+        frame(2., vec![Event::PointerMoved(line)]);
+        assert_eq!(frame(2.1, vec![wheel.clone()]), [full, full]);
+        let mid = frame(2.2, vec![])[0];
+        let [closer, other] = frame(2.5, vec![]);
+        assert_eq!(other, full);
+        assert!(1. > mid.span && mid.span > closer.span);
+        for axis in [mid, closer] {
+            assert!((axis.left + axis.span * 0.22 - 0.22).abs() < 0.0001);
+        }
+        frame(2.6, vec![Event::PointerMoved(rain)]);
+        frame(2.7, vec![wheel]);
+        let [stable, bars] = frame(3.1, vec![]);
+        assert_eq!(stable, closer);
+        assert!(bars.span < 1. && (bars.left + bars.span * 0.78 - 0.78).abs() < 0.0001);
+        let moved = rain + vec2(60., 0.);
+        frame(3.2, vec![press(rain, true)]);
+        frame(3.3, vec![Event::PointerMoved(moved)]);
+        let [same, shifted] = frame(3.4, vec![press(moved, false)]);
+        assert_eq!(same, closer);
+        assert!(shifted.left < bars.left && shifted.span == bars.span);
+        let plus = pos2(1249., 544.);
+        frame(3.5, vec![Event::PointerMoved(plus)]);
+        frame(3.55, vec![press(plus, true)]);
+        frame(3.60, vec![press(plus, false)]);
+        assert!(frame(4.1, vec![])[0].span < closer.span);
+        let reset = pos2(889., 835.);
+        frame(4.2, vec![Event::PointerMoved(reset)]);
+        frame(4.25, vec![press(reset, true)]);
+        frame(4.30, vec![press(reset, false)]);
+        let [line_view, reset_bars] = frame(4.9, vec![]);
+        assert_eq!(reset_bars, full);
+        assert!(line_view.span < closer.span);
+        frame(5., vec![Event::PointerMoved(line)]);
+        for t in [5.1, 5.2] {
+            frame(t, vec![press(line, true)]);
+            frame(t + 0.04, vec![press(line, false)]);
+        }
+        assert_eq!(frame(6., vec![]), [full, full]);
     }
     #[test]
     fn trends_wheel_pan_buttons_and_reset() {

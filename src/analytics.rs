@@ -146,11 +146,64 @@ struct PlotView {
     pointer: Option<Pos2>,
 }
 enum Plot {
-    Lines,
-    Bars,
+    Lines(PlotView),
+    Bars(PlotView),
     Annual(f64, PlotView),
     Anomalies(PlotView),
 }
+fn analyze_view(
+    ui: &mut Ui,
+    c: &Canvas,
+    area: Rect,
+    series: &[Series],
+    timeline: &mut zoom::Timeline,
+    id: &'static str,
+) -> PlotView {
+    // Periods without observations still occupy space on the time axis.
+    let lo = series.iter().filter_map(|s| s.first().map(|v| v.0)).min();
+    let hi = series.iter().filter_map(|s| s.last().map(|v| v.0)).max();
+    let count = lo.zip(hi).map_or(0, |(lo, hi)| hi - lo + 1);
+    timeline.update(ui.ctx());
+    let minimum = if count <= 1 {
+        1.
+    } else {
+        2_f32.min(count as f32 - 0.5) / count as f32
+    };
+    let response = ui.interact(area, Id::new(id), Sense::click_and_drag());
+    let pointer = timeline.interact(ui, &response, area, minimum);
+    if count > 1 {
+        let y = area.bottom() + 43.;
+        let right = area.right();
+        text(
+            &c.p,
+            area.left() - 38.,
+            y,
+            "Scroll to zoom   ·   Drag to pan",
+            11.,
+            DIM,
+        );
+        for (i, factor) in [1. / 1.5, 1.5].into_iter().enumerate() {
+            let button = r(right - 167. + i as f32 * 30., y - 12., 24., 24.);
+            if c.button(ui, button, Some(7 - i), "", Kind::Normal) {
+                timeline.scale(ui.ctx(), factor, minimum, 0.5, false);
+            }
+        }
+        if c.button(
+            ui,
+            r(right - 108., y - 12., 108., 24.),
+            Some(12),
+            "Reset zoom",
+            Kind::Plain,
+        ) {
+            timeline.reset(ui.ctx());
+        }
+    }
+    PlotView {
+        axis: timeline.view,
+        pointer,
+    }
+}
+
 fn plot(
     ui: &mut Ui,
     b: Rect,
@@ -173,7 +226,7 @@ fn plot(
         min = min.min(y);
         max = max.max(y);
     }
-    let bars = matches!(mode, Plot::Bars | Plot::Anomalies(_));
+    let bars = matches!(mode, Plot::Bars(_) | Plot::Anomalies(_));
     if bars {
         min = min.min(0.);
         max = max.max(0.)
@@ -189,11 +242,7 @@ fn plot(
     max += pad;
     let count = (hi - lo + 1) as f32;
     let view = match mode {
-        Plot::Annual(_, v) | Plot::Anomalies(v) => v,
-        _ => PlotView {
-            axis: Default::default(),
-            pointer: ui.allocate_rect(b, Sense::hover()).hover_pos(),
-        },
+        Plot::Lines(v) | Plot::Bars(v) | Plot::Annual(_, v) | Plot::Anomalies(v) => v,
     };
     let left = view.axis.left * count;
     let step = b.width() / (view.axis.span * count);
@@ -204,26 +253,40 @@ fn plot(
         line(&p, b.left(), y(v), b.width());
         right(&p, b.left() - 9., y(v), format!("{v:.1}"), DIM);
     }
-    if matches!(mode, Plot::Annual(..) | Plot::Anomalies(_)) {
-        // Keep ticks on calendar years. Introduce finer ticks as space opens up.
-        for k in lo..=hi {
-            let spacing = step * (1 << k.trailing_zeros().min(6)) as f32;
-            let edge = (x(k) - b.left()).min(b.right() - x(k));
-            let alpha = ((spacing - 37.) / 17.).clamp(0., 1.) * ((edge - 10.) / 8.).clamp(0., 1.);
-            if alpha > 0. {
-                center(
-                    &p,
-                    pos2(x(k), b.bottom() + 16.),
-                    label(k, agg),
-                    11.,
-                    DIM.gamma_multiply(alpha),
-                );
-            }
-        }
+    // Keep tick positions tied to the calendar while dragging. Fade in finer
+    // divisions as the space between labels grows, and clip to the plot edges.
+    let first = (lo + left.floor() as i32).clamp(lo, hi);
+    let last = (lo + (left + view.axis.span * count).ceil() as i32 - 1).clamp(first, hi);
+    let trend = matches!(mode, Plot::Annual(..) | Plot::Anomalies(_));
+    let (spacing_min, fade_width, margin) = if trend {
+        (37., 17., 10.)
     } else {
-        let stride = ((if agg == 1 { 27. } else { 62. }) / step).ceil().max(1.) as usize;
-        for k in (lo..=hi).step_by(stride) {
-            center(&p, pos2(x(k), b.bottom() + 16.), label(k, agg), 11., DIM);
+        match agg {
+            1 => (23., 5., 9.),
+            2 => (47., 10., 21.),
+            _ => (36., 10., 14.),
+        }
+    };
+    // At high zoom a partly visible column may be the only cue to its month.
+    // Let its label use the card's side padding when adjacent ticks are far apart.
+    let margin = if trend {
+        margin
+    } else {
+        (margin - (step - spacing_min - fade_width).max(0.)).max(-5.)
+    };
+    for k in first..=last {
+        let spacing = step * (1 << k.trailing_zeros().min(20)) as f32;
+        let edge = (x(k) - b.left()).min(b.right() - x(k));
+        let alpha = ((spacing - spacing_min) / fade_width).clamp(0., 1.)
+            * ((edge - margin) / 6.).clamp(0., 1.);
+        if alpha > 0. {
+            center(
+                &p,
+                pos2(x(k).clamp(b.left() + 7., b.right() - 7.), b.bottom() + 16.),
+                label(k, agg),
+                11.,
+                DIM.gamma_multiply(alpha),
+            );
         }
     }
     let selected = view
@@ -241,7 +304,11 @@ fn plot(
     }
     let p = p.with_clip_rect(clip);
     for (i, s) in series.iter().enumerate() {
-        let smooth = matches!(mode, Plot::Lines) && s.len() <= 60;
+        let smooth = matches!(mode, Plot::Lines(_)) && s.len() <= 60;
+        // Include the adjoining points needed to interpolate both clipped edges.
+        let start = s.partition_point(|v| v.0 < first).saturating_sub(2);
+        let end = (s.partition_point(|v| v.0 <= last) + 2).min(s.len());
+        let s = &s[start..end];
         if smooth {
             for run in s.chunk_by(|a, b| b.0 == a.0 + 1) {
                 let pts = run
@@ -274,7 +341,7 @@ fn plot(
                     (step * 0.7 / series.len() as f32).min(if matches!(mode, Plot::Anomalies(_)) {
                         46.
                     } else {
-                        14.
+                        (14. / view.axis.span.sqrt()).min(42.)
                     });
                 let width = w * 0.85;
                 let center = a.x + w * (i as f32 - (series.len() - 1) as f32 * 0.5);
@@ -359,7 +426,16 @@ fn plot(
             (1., white(45)),
             StrokeKind::Inside,
         );
-        text(&p, left + 12., top + 16., label(k, agg), 12., FG);
+        let period = match agg {
+            0 => NaiveDate::from_num_days_from_ce_opt(k)
+                .unwrap()
+                .format("%d.%m.%Y")
+                .to_string(),
+            1 => format!("{} {}", label(k, agg), k / 12),
+            2 => format!("{} {}", label(k, agg), k / 4),
+            _ => label(k, agg),
+        };
+        text(&p, left + 12., top + 16., period, 12., FG);
         for (j, (color, v, idx)) in details.into_iter().enumerate() {
             let y = top + 39. + j as f32 * 22.;
             dot(&p, left + 15., y, color);
@@ -475,7 +551,12 @@ impl State {
     pub fn analyze(&mut self, ui: &mut Ui, c: &Canvas) {
         let p = &c.p;
         let (dx, dy) = extra(ui);
+        let previous = (self.metric, self.aggregation);
         self.setup(ui, c, 149., 32., true);
+        if previous != (self.metric, self.aggregation) {
+            self.analyze_zoom[0] = Default::default();
+        }
+        let mut zoom = self.analyze_zoom;
         let mut fx = Motion::new(self, p);
         fx.panel(0., vec2(0., 6.));
         c.glass(r(533., 32., 875. + dx, 836. + dy));
@@ -659,25 +740,23 @@ impl State {
         };
         let names = (0..report.cities.len()).map(short).collect::<Vec<_>>();
         fx.result(delays[0], vec2(0., 16.));
+        let main = r(603., 286., 771. + dx, 215. + dy);
+        let lines = series(self.metric, self.aggregation, false);
+        let view = analyze_view(ui, c, main, &lines, &mut zoom[0], "analyze-lines");
         plot(
             ui,
-            r(603., 286., 771. + dx, 230. + dy),
-            &series(self.metric, self.aggregation, false),
+            main,
+            &lines,
             self.aggregation,
-            Plot::Lines,
+            Plot::Lines(view),
             fx.series(190., "analyze-series", (self.metric, self.aggregation)),
             &names,
         );
         fx.result(delays[1], vec2(0., 16.));
-        plot(
-            ui,
-            r(601., 626. + dy, 346. + dx * 0.5, 170.),
-            &series(1, 1, true),
-            1,
-            Plot::Bars,
-            fx.trace(245.),
-            &names,
-        );
+        let rain = r(601., 626. + dy, 346. + dx * 0.5, 166.);
+        let bars = series(1, 1, true);
+        let view = analyze_view(ui, c, rain, &bars, &mut zoom[1], "analyze-rain");
+        plot(ui, rain, &bars, 1, Plot::Bars(view), fx.trace(245.), &names);
         fx.result(delays[2], vec2(0., 16.));
         for (i, (label, unit)) in [
             ("Total precipitation", "mm"),
@@ -699,6 +778,7 @@ impl State {
                 right(p, 1276. + dx + 101. * j as f32, y, fmt(v[i], unit), FG);
             }
         }
+        self.analyze_zoom = zoom;
         if export {
             self.export_requested = true;
         }

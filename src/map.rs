@@ -197,21 +197,36 @@ impl Camera {
         );
     }
 }
+pub(super) fn chart_panel(dy: f32) -> Rect {
+    r(32., 526. + dy, 500., 342.)
+}
+fn attribution(dy: f32) -> Rect {
+    let chart = chart_panel(dy);
+    r(chart.left(), chart.bottom() + 6., chart.width(), 22.)
+}
+fn map_hint(extra: Vec2) -> Rect {
+    r(
+        WIDTH + extra.x - 32. - 410.,
+        attribution(extra.y).top(),
+        410.,
+        22.,
+    )
+}
 fn panels(extra: Vec2, compact: bool, location: Option<bool>) -> Vec<Rect> {
     let (x, y) = (extra.x, extra.y);
     let mut rects = vec![
         r(24., 24., 109., 456.),
         r(948. + x, 24., 468., 96.),
         r(146., 28., 411., 48.),
-        r(19., 873. + y, 520., 27.),
-        r(1003. + x, 874. + y, 410., 24.),
+        attribution(y).expand(2.),
+        map_hint(extra).expand(2.),
     ];
     if compact {
         rects.push(r(545. + x / 2., 812. + y, 206., 54.));
     } else {
         rects.extend([
             r(1040. + x, 128., 376., 748. + y),
-            r(24., 518. + y, 516., 358.),
+            chart_panel(y).expand(8.),
         ]);
     }
     let left = if compact { 32. } else { 552. + x / 2. };
@@ -553,20 +568,18 @@ impl State {
             },
             MID,
         );
-        p.rect_filled(
-            r(22., 875. + extra.y, 480., 22.),
-            7,
-            Color32::from_black_alpha(160),
-        );
-        text(
-            &p,
-            32.,
-            886. + extra.y,
-            "© OpenStreetMap contributors · geoBoundaries   /   Natural Earth   /   GeoNames",
-            11.,
+        let strip = attribution(extra.y);
+        p.rect_filled(strip, 7, Color32::from_black_alpha(160));
+        let osm = "© OpenStreetMap contributors";
+        let source = p.text(
+            strip.center(),
+            Align2::CENTER_CENTER,
+            format!("{osm} · geoBoundaries   /   Natural Earth   /   GeoNames"),
+            font(11.),
             MID,
         );
-        let credit = r(28., 875. + extra.y, 183., 22.);
+        let width = p.layout_no_wrap(osm.into(), font(11.), MID).size().x;
+        let credit = r(source.left(), strip.top(), width, strip.height());
         if ui
             .interact(credit, Id::new("osm-credit"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand)
@@ -575,7 +588,7 @@ impl State {
             ui.ctx()
                 .open_url(OpenUrl::new_tab("https://www.openstreetmap.org/copyright"));
         }
-        let tip = r(view.right() - 437., 875. + extra.y, 410., 22.);
+        let tip = map_hint(extra);
         p.rect_filled(tip, 7, Color32::from_black_alpha(170));
         center(
             &p,
@@ -683,6 +696,24 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn credits_follow_the_chart_and_click_guard_on_resize() {
+        for extra in [Vec2::ZERO, vec2(204., 0.), vec2(0., 150.)] {
+            let chart = chart_panel(extra.y);
+            let strip = attribution(extra.y);
+            assert_eq!(chart.x_range(), strip.x_range());
+            assert!(chart.bottom() < strip.top() && strip.bottom() < HEIGHT + extra.y);
+            assert_eq!(strip.y_range(), map_hint(extra).y_range());
+            for compact in [true, false] {
+                assert!(
+                    panels(extra, compact, None)
+                        .iter()
+                        .any(|b| b.contains_rect(strip))
+                );
+            }
+        }
+    }
+
     #[test]
     fn country_and_cities_fit() {
         for compact in [false, true] {

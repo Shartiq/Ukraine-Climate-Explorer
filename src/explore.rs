@@ -266,7 +266,7 @@ impl State {
         self.setup(ui, c, 1048. + dx, 136., false);
         let mut fx = Motion::new(self, p);
         fx.result(155., vec2(-12., 9.));
-        c.glass(r(32., 526. + dy, 500., 342.));
+        c.glass(map::chart_panel(dy));
         fx.item(65.);
         if ui.rect_contains_pointer(r(330., 542. + dy, 32., 32.)) {
             egui_tooltip(ui, "Save study");

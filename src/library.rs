@@ -299,6 +299,7 @@ impl State {
             if item.q.primary.custom() {
                 self.camera.streets(item.q.primary, false);
             }
+            self.analyze_zoom = Default::default();
             self.metric = item.metric;
             self.aggregation = item.aggregation;
             if self.current().is_none() {
