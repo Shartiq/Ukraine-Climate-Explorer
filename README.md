@@ -2,23 +2,22 @@
   <img src="docs/images/cover.png" alt="Ukraine Climate Explorer: a year of daily temperatures drawn as a sun over a dark map" width="100%">
 </p>
 
-<h1 align="center">Ukraine Climate Explorer</h1>
+<h1 align="center">Ukraine Climate Explorer · Atlas</h1>
 
 <p align="center">
-  Pick any point in Ukraine and see its climate: one day, one season or thirty years.<br>
-  A native Windows app in Rust, powered by open NASA data.
+  Explore the climate of Ukraine using daily NASA POWER data.<br>Compare two places, track changes over decades and export the readings to CSV.
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Rust-2024_edition-E8B43A?style=flat-square&labelColor=0A0D12" alt="Rust, 2024 edition">
-  <img src="https://img.shields.io/badge/UI-egui_0.31-5BD2E9?style=flat-square&labelColor=0A0D12" alt="egui 0.31">
-  <img src="https://img.shields.io/badge/Platform-Windows-5EA3FF?style=flat-square&labelColor=0A0D12" alt="Windows">
-  <img src="https://img.shields.io/badge/Data-NASA_POWER-FF9238?style=flat-square&labelColor=0A0D12" alt="NASA POWER data">
-  <a href="LICENSE.txt"><img src="https://img.shields.io/badge/License-MIT-3DD599?style=flat-square&labelColor=0A0D12" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/Rust-2024_edition-FF5364?style=flat-square&labelColor=101012" alt="Rust, 2024 edition">
+  <img src="https://img.shields.io/badge/UI-egui_0.31-5BD2E9?style=flat-square&labelColor=101012" alt="egui 0.31">
+  <img src="https://img.shields.io/badge/Platform-Windows-5EA3FF?style=flat-square&labelColor=101012" alt="Windows">
+  <img src="https://img.shields.io/badge/Data-NASA_POWER-FF9238?style=flat-square&labelColor=101012" alt="NASA POWER data">
+  <a href="LICENSE.txt"><img src="https://img.shields.io/badge/License-MIT-3DD599?style=flat-square&labelColor=101012" alt="MIT license"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Shartiq/Ukraine-Climate-Explorer/releases/latest"><b>Download for Windows</b></a>
+  <a href="https://github.com/Shartiq/Ukraine-Climate-Explorer/releases/download/v0.1.1/UCE-Atlas-0.1.1-Windows-x64-Setup.exe"><b>Download Atlas 0.1.1 for Windows x64</b></a> · <a href="https://github.com/Shartiq/Ukraine-Climate-Explorer/releases/latest">Latest release</a> · <a href="CHANGELOG.md">What’s new</a>
 </p>
 
 <p align="center">
@@ -28,88 +27,91 @@
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="#the-four-screens">Screens</a> ·
+  <a href="#appearance">Themes</a> ·
   <a href="#controls">Controls</a> ·
   <a href="#data">Data</a> ·
   <a href="#under-the-hood">Under the hood</a> ·
-  <a href="#before-and-after">Before and after</a> ·
+  <a href="#before-and-after">Design history</a> ·
   <a href="#credits">Credits</a>
 </p>
 
 <img src="docs/images/legend.svg" alt="" width="100%">
 
-## What it does
+## Quick start
 
-| Feature | What you get |
-|---|---|
-| **Any point, not just cities** | Click the map, search for a street address, or choose one of 50 built-in cities. |
-| **Two places side by side** | Compare averages, extremes, frost days and rainfall, or plot the daily difference. |
-| **Long-term trends** | Linear trend per decade, R², yearly anomalies against a baseline you choose, and a breakdown by season. |
-| **Honest about gaps** | Missing days are counted and shown. They never slip into an average as zeros. |
-| **From country to street** | An offline overview map of Ukraine that zooms smoothly into OpenStreetMap streets. |
-| **Yours to keep** | Save studies and places, or export the daily measurements to CSV. |
+[Download the Windows x64 installer](https://github.com/Shartiq/Ukraine-Climate-Explorer/releases/download/v0.1.1/UCE-Atlas-0.1.1-Windows-x64-Setup.exe) for Windows 10 or 11. Close Atlas before updating. Your Atlas settings and saved studies carry over. The original Windows Forms app uses a separate library.
 
-No account and no API key needed.
+**Try the demo first.** Go to **Saved → Open demo** to compare Kyiv and Lviv in 2025. No account or API key is required.
 
-## The four screens
+**Compare your own locations**
 
-These are screenshots of the running app with live NASA POWER data.
-
-### Explore
-
-<img src="docs/images/explore.png" alt="Explore: a map of Ukraine with Kyiv and Poltava selected, a chart of their temperature difference and the results panel" width="100%">
-
-The map is the starting point. Left-click sets the first location, right-click adds a second one to compare. The chart switches between **Daily**, **Weekly**, **Monthly** and **Difference**, and the panel on the right shows data coverage next to the results.
-
-### Analyze
-
-<img src="docs/images/analyze.png" alt="Analyze: Kyiv and Poltava compared by daily precipitation and other metrics for 2025" width="100%">
-
-Two places, one screen. Choose temperature, precipitation, wind or solar energy, then group it by day, month, season or year. Each chart zooms and pans on its own.
-
-### Trends
-
-<img src="docs/images/trends.png" alt="Trends: annual temperature trend and anomalies for Cherkasy, 2006 to 2025" width="100%">
-
-Yearly means with a fitted line on top, anomalies below. It opens on 1996–2025 against a 1991–2020 baseline, and you can change both, along with the metric and the season. The two charts share one time axis, so they always zoom together.
-
-### Saved
-
-<img src="docs/images/saved.png" alt="Saved: the empty Saved Locations tab with a button that leads to Explore" width="100%">
-
-A library of your studies and places, with chart previews, search, filters and sorting. Opening a study brings back its locations, period and settings. While a tab is empty, it points you to the map.
+1. In **Explore**, click the map or press <kbd>Ctrl</kbd>+<kbd>F</kbd> to search for an address.
+2. Right-click a second point to add it to the comparison.
+3. Choose a date range, select **Apply**, then **Load data**.
+4. Open **Compare locations** and select a metric. Use **Export CSV** to keep the daily readings.
 
 <img src="docs/images/legend.svg" alt="" width="100%">
 
-## Quick start
+## The four screens
 
-**Atlas 0.1.1 for Windows 10 and 11 x64.** On the [releases page](https://github.com/Shartiq/Ukraine-Climate-Explorer/releases), select `v0.1.1` and download `UCE-Atlas-0.1.1-Windows-x64-Setup.exe`. Close Atlas before updating. Atlas keeps its settings and library separate from the original Ukraine Climate Explorer app.
+These screenshots show **Atlas 0.1.1** in the **Noir** theme with the bundled demo data.
 
-[Changes in 0.1.1](CHANGELOG.md) · [Windows preview builds](https://github.com/Shartiq/Ukraine-Climate-Explorer/actions/workflows/windows.yml). The screenshots above show the earlier version.
+### Explore
 
-### Build from source
+Select Kyiv to see its monthly temperatures, the coldest and warmest days, and how many days have observations. The map stays visible while you inspect the chart.
 
-You need Windows, [stable Rust](https://rustup.rs/) 1.88 or newer with the MSVC toolchain, and the C++ components from Visual Studio Build Tools.
+<img src="docs/images/explore.png" alt="Kyiv selected on the map of Ukraine, with monthly temperatures and coverage for all 365 days of 2025" width="100%">
 
-```powershell
-git clone https://github.com/Shartiq/Ukraine-Climate-Explorer.git
-cd Ukraine-Climate-Explorer
-cargo run --release --locked
-```
+### Compare
 
-Cargo downloads the dependencies on the first build. To build without running:
+Follow Kyiv in red and Lviv in blue. The daily lines show short cold spells that are easy to miss in the monthly averages below. Zoom in with the wheel, drag to move through time and double-click to reset.
 
-```powershell
-cargo build --release --locked
-```
+<img src="docs/images/analyze.png" alt="Daily temperature lines and monthly bars for Kyiv and Lviv in 2025, with a summary and location map" width="100%">
 
-The result is `target\release\UCE-Atlas.exe`. Maps, fonts and icons are embedded in it, so it runs on a machine without Rust or .NET.
+<details>
+<summary><b>Choose a date range</b></summary>
 
-### Your first minute in the app
+<img src="docs/images/calendar.png" alt="Calendar with 1 January and 31 December 2025 selected as the start and end dates" width="100%">
 
-1. Click a point on the map, or press <kbd>Ctrl</kbd>+<kbd>F</kbd> and type an address, for example `Львів, площа Ринок, 1`.
-2. Right-click another point if you want a comparison.
-3. Choose a period and press **Load data**.
-4. Select **Compare locations** to open the charts.
+</details>
+
+### Trends
+
+The top chart tracks Lviv’s annual mean temperature from 2006 to 2025. The bars below show how far each year fell above or below the selected baseline. Change the baseline to see how the comparison shifts.
+
+<img src="docs/images/trends.png" alt="Annual temperatures, fitted trend, anomalies and seasonal trends for Lviv from 2006 to 2025" width="100%">
+
+### Saved
+
+Bookmark a location to revisit it, or save a study to reopen its period and chart settings. Search by name or filter the library by screen.
+
+<img src="docs/images/saved.png" alt="Six saved studies with chart previews for temperature, precipitation and wind" width="100%">
+
+## Appearance
+
+Choose from eight themes in **Settings → Appearance**. In system mode, Atlas follows Windows with **Glacier** in light mode and **Noir** in dark mode. The map, charts and taskbar icon change together.
+
+<img src="docs/images/themes.png" alt="Dark theme previews for Noir, Black Sea, Dusk and Borealis" width="100%">
+
+<details>
+<summary><b>See the same comparison in Glacier</b></summary>
+
+<img src="docs/images/glacier.png" alt="Kyiv and Lviv temperature charts in the light Glacier theme" width="100%">
+
+</details>
+
+### Feedback
+
+Open **Settings → Feedback** to report a bug or suggest a feature. Review the draft and remove any personal details before posting. GitHub issues are public.
+
+<details>
+<summary><b>Preview the feedback options</b></summary>
+
+<img src="docs/images/feedback.png" alt="Settings page with options to report a bug, suggest a feature or leave feedback" width="100%">
+
+</details>
+
+<img src="docs/images/legend.svg" alt="" width="100%">
 
 ## Controls
 
@@ -124,14 +126,15 @@ The result is `target\release\UCE-Atlas.exe`. Maps, fonts and icons are embedded
 | Return to the full view | Double-click |
 | Close a menu | <kbd>Esc</kbd> |
 | Hide or show the panels on the map | Click the active compass icon, or **Map only** |
+| Cycle through themes | <kbd>F6</kbd> |
 | Full screen | <kbd>F11</kbd> |
-| Reset Explore, Analyze and Trends | Click the UCE logo |
+| Reset Explore, Compare and Trends | Click the UCE logo |
 
 <img src="docs/images/legend.svg" alt="" width="100%">
 
 ## Data
 
-Climate data comes from the [NASA POWER Daily API](https://power.larc.nasa.gov/).
+Atlas uses the [NASA POWER Daily API](https://power.larc.nasa.gov/). The table lists the units used in CSV exports. You can change display units in Settings.
 
 | Metric | NASA parameter | Unit |
 |---|---|---|
@@ -143,9 +146,9 @@ Climate data comes from the [NASA POWER Daily API](https://power.larc.nasa.gov/)
 
 **Read this before drawing conclusions**
 
-- POWER is a gridded model, not a network of street-level weather stations. Neighbouring streets can return identical values.
+- POWER provides data on a grid. Two points on nearby streets can fall in the same cell and return identical values.
 - Temperature is the **daily mean**. "Minimum" is therefore the coldest day on average, not the lowest reading at night. Frost days and days above 30 °C are counted from daily means too.
-- "Rising" and "Falling" in Trends describe the sign of the slope. The app does not test statistical significance.
+- The sign of the trend shows the direction of change. The app does not test statistical significance.
 
 <details>
 <summary><b>How the numbers are calculated</b></summary>
@@ -189,11 +192,36 @@ For a custom point, `City` holds the address, or the coordinates if no address w
 | Address search and lookup | Needed | Search text or coordinates, to [Photon](https://github.com/komoot/photon) |
 | Street map | Needed for new areas | Requests for the visible tiles, to OpenStreetMap |
 
+Atlas caches up to 128 MiB of climate data. For the same coordinates and dates, it reuses the data for 24 hours. If a refresh fails, Atlas warns you when it shows an older copy.
+
 Street tiles are cached on disk. After seven days the app tries to refresh them, and it keeps using the old ones if the network is down. To use your own Photon-compatible server, set the `UCE_PHOTON_URL` environment variable.
 
 <img src="docs/images/legend.svg" alt="" width="100%">
 
 ## Under the hood
+
+<details>
+<summary><b>Build from source</b></summary>
+
+You need Windows, [stable Rust](https://rustup.rs/) 1.88 or newer with the MSVC toolchain, and the C++ components from Visual Studio Build Tools.
+
+```powershell
+git clone https://github.com/Shartiq/Ukraine-Climate-Explorer.git
+cd Ukraine-Climate-Explorer
+cargo run --release --locked
+```
+
+Cargo downloads the dependencies on the first build. To build without running:
+
+```powershell
+cargo build --release --locked
+```
+
+The result is `target\release\UCE-Atlas.exe`. Maps, fonts and icons are embedded in it, so it runs on a machine without Rust or .NET.
+
+[Windows builds and test results](https://github.com/Shartiq/Ukraine-Climate-Explorer/actions/workflows/windows.yml)
+
+</details>
 
 ```mermaid
 flowchart LR
@@ -203,7 +231,7 @@ flowchart LR
 
     subgraph app [Ukraine Climate Explorer]
         data[data.rs<br>loading and parsing] --> core[lib.rs<br>climate statistics]
-        core --> screens[Explore · Analyze<br>Trends · Saved]
+        core --> screens[Explore · Compare<br>Trends · Saved]
         address[address.rs<br>address search] --> screens
         streets[streets.rs<br>tiles and cache] --> map[map.rs<br>map and camera]
         map --> screens
@@ -226,8 +254,10 @@ Ukraine-Climate-Explorer
 │   ├── main.rs         app state, navigation, frame loop
 │   ├── lib.rs          statistics, averages, differences
 │   ├── data.rs         NASA POWER client, cities, locations
-│   ├── explore.rs      Explore screen
-│   ├── analytics.rs    Analyze and Trends screens
+│   ├── atlas.rs        navigation and Explore
+│   ├── atlas_plots.rs  Compare and Trends charts
+│   ├── climate_cache.rs  local NASA POWER cache
+│   ├── analytics.rs    Compare and Trends screens
 │   ├── library.rs      Saved screen, storage, CSV export
 │   ├── map.rs          projection, camera, markers
 │   ├── streets.rs      OpenStreetMap tiles and cache
@@ -237,7 +267,7 @@ Ukraine-Climate-Explorer
 │   ├── zoom.rs         shared zoom and pan for charts
 │   ├── dropdown.rs     menus and calendar
 │   ├── motion.rs       animation
-│   ├── theme.rs        colours, fonts, glass panels
+│   ├── theme.rs        colours and fonts
 │   ├── window.rs       custom title bar
 │   ├── notice.rs       messages
 │   └── files.rs        Windows file dialogs
@@ -262,10 +292,10 @@ cargo clippy --locked --offline --all-targets -- -D warnings
 
 Run them after the first build. The tests cover the interface, the map, CSV export, parsing of NASA responses, and the calculations against 16 reference cases in `tests/*.tsv`.
 
-Four more tests call the live NASA POWER and Photon services and are skipped by default:
+Optional tests contact NASA POWER, Photon and GitHub, measure rendering performance and open Windows dialogs. Run them in a desktop session.
 
 ```powershell
-cargo test --locked -- --ignored --test-threads=1
+cargo test --release --locked -- --ignored --test-threads=1
 ```
 
 In the TSV files each row is a case name, `date=value` pairs and the expected result. An empty value means a missing reading, and `[]` means an empty result.
@@ -294,25 +324,15 @@ You do not need Python for a normal build. To reproduce the layers:
 
 ## Before and after
 
-The project started in November 2026 as a C# Windows Forms app. It already loaded NASA data, compared two cities and counted missing days. It just looked like this:
+The original Windows Forms app compared two cities in separate blocks of text. The Figma redesign put their results side by side. In the Rust version, **Atlas**, the same colours connect each city to its map marker and chart series.
 
-<img src="docs/images/before.png" alt="The original Windows Forms version, with stock controls and pastel panels" width="100%">
+<img src="docs/images/before.png" alt="Before, After and Refined compare date selection, results, data coverage and charts across three designs" width="100%">
 
-Then came a full redesign in Figma and a rewrite in Rust.
+### One map, three layers
 
-| | Before | Now |
-|---|---|---|
-| **Built with** | C#, Windows Forms | Rust, egui |
-| **Locations** | A list of cities | Any point in Ukraine, address search, 50 cities |
-| **Metrics** | Temperature | Temperature, precipitation, wind, solar energy, humidity |
-| **Screens** | One window | Explore, Analyze, Trends, Saved |
-| **Look** | Stock controls | A dark map under glass panels |
+The base map shows cities, rivers and borders. Markers and controls sit above it. The navigation rail and climate summary frame the map so you can read the numbers without covering the selected location.
 
-<p align="center">
-  <img src="docs/images/layers.png" alt="Exploded view of the interface: the map, the marker layer and the glass panels" width="85%">
-</p>
-
-Gold always means the first location and cyan the second. Text is set in Manrope, numbers in JetBrains Mono.
+<img src="docs/images/layers.png" alt="Exploded view of the Noir interface with the map at the bottom, controls in the middle and side panels on top" width="100%">
 
 ## Credits
 
