@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 pub(super) enum Notice {
     Licenses(about::Licenses),
+    Feedback(about::feedback::Form),
     Exported {
         path: PathBuf,
         rows: usize,
@@ -31,6 +32,9 @@ impl Notice {
         if let Self::Licenses(panel) = self {
             return panel.show(ctx, art);
         }
+        if let Self::Feedback(form) = self {
+            return form.show(ctx, art);
+        }
         let export = matches!(self, Self::Exported { .. });
         let confirm = matches!(self, Self::Confirm { .. });
         let id = Id::new(("notice", export, confirm));
@@ -45,7 +49,7 @@ impl Notice {
         };
         let width = if export { 472. } else { 440. };
         let (title, detail, color) = match self {
-            Self::Licenses(_) => unreachable!(),
+            Self::Licenses(_) | Self::Feedback(_) => unreachable!(),
             Self::Exported {
                 folder_error: true, ..
             } => (
@@ -66,6 +70,10 @@ impl Notice {
             Self::StorageError(msg) => ("Something went wrong", tr(msg).to_owned(), tone().hot),
             Self::Error(f) => (f.title, f.detail.clone(), tone().hot),
         };
+        // Reserve room for the close control in both languages.
+        let title =
+            ctx.fonts(|f| f.layout(tr(title).to_owned(), font(18.), tone().ink, width - 132.));
+        let detail_y = (20. + title.size().y + 5.).max(48.);
         let detail = ctx.fonts(|f| f.layout(detail, font(13.), tone().mute, width - 100.));
         let file_info = if let Self::Exported { path, .. } = self {
             let name = path
@@ -83,7 +91,7 @@ impl Notice {
         } else {
             None
         };
-        let header = 69. + detail.size().y.min(150.);
+        let header = detail_y + 21. + detail.size().y.min(150.);
         let file_height = file_info.as_ref().map_or(0., |(name, dir)| {
             34. + name.size().y.min(72.) + dir.size().y.min(92.)
         });
@@ -133,8 +141,8 @@ impl Notice {
                         color,
                     );
                 }
-                text(p, b.left() + 75., b.top() + 31., title, 18., tone().ink);
-                wrapped(ui, pos(75., 48.), detail, 150.);
+                p.galley(pos(75., 20.), title, tone().ink);
+                wrapped(ui, pos(75., detail_y), detail, 150.);
                 let close = Rect::from_center_size(pos(width - 31., 31.), Vec2::splat(28.));
                 let response = hit(ui, close);
                 let hover = ctx.animate_bool_with_time(

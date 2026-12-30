@@ -33,7 +33,7 @@ impl Options {
         if self.scale >= SCALES.len() {
             self.scale = 1;
         }
-        if !(50..=200).contains(&self.speed) || self.speed % 10 != 0 {
+        if !(50..=200).contains(&self.speed) || !self.speed.is_multiple_of(10) {
             self.speed = 100;
         }
         if self.density > 2 {

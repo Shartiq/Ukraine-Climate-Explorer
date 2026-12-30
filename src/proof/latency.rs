@@ -39,7 +39,7 @@ pub fn inject_click(ctx: &Context, input: &mut RawInput) {
     let offset = window::offset(ctx);
     let size = ctx.screen_rect().size() - offset;
     let switch = run.n % 2 == 0;
-    let manual = [0, 1, 3][run.n / 2 % 3];
+    let manual = [0, 1, SUNRISE][run.n / 2 % 3];
     let pos = if switch {
         atlas::appearance::switch_center(size)
     } else {

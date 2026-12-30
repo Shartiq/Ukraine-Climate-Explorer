@@ -682,7 +682,7 @@ impl State {
                     let x = origin.x + (ids.len() % cols) as f32 * (w + gap);
                     let y = origin.y + (ids.len() / cols) as f32 * (h + gap);
                     let b = r(x, y, w, h);
-                    p.rect_stroke(b, 12, (1., white(32)), StrokeKind::Inside);
+                    p.rect_stroke(b, 12, (1., tone().edge), StrokeKind::Inside);
                     cc.icon(10, b.center() - vec2(0., 48.), 24., tone().mute);
                     center(
                         &p,
@@ -717,7 +717,10 @@ impl State {
                     }
                     let beat = (k % cols + 2 * (k / cols)).min(6) as f32;
                     fx.result(90. + beat * 32., vec2(0., 16.));
-                    card(&p, r(x, y, w, h));
+                    // Use opaque palette colors so the nested entrance fades
+                    // never brighten a translucent white stroke.
+                    let t = tone();
+                    p.rect(r(x, y, w, h), 12, t.paper, (1., t.edge), StrokeKind::Inside);
                     let b = r(
                         x + 13.,
                         y + 13.,
@@ -751,11 +754,10 @@ impl State {
                             .flatten()
                             .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
                         for j in 1..4 {
-                            line(
-                                &p,
-                                b.left(),
+                            p.hline(
+                                b.x_range(),
                                 b.top() + b.height() * j as f32 / 4.,
-                                b.width(),
+                                (1., t.grid),
                             );
                         }
                         for (s, color) in a.preview.iter().zip(colors()) {
@@ -1054,6 +1056,74 @@ mod tests {
         }
     }
 
+    #[test]
+    fn saved_card_strokes_follow_theme_through_entrance() {
+        let ctx = Context::default();
+        fonts(&ctx);
+        activate(NOIR, &ctx);
+        let mut app = Explorer {
+            art: Art::new(&ctx),
+            state: State::new(),
+        };
+        app.state.atlas.enabled = true;
+        app.state.page = Page::Saved;
+        let mut item = saved_item(data::example().query);
+        app.state.library = Library::default();
+        app.state.library.items.push(item.clone());
+        item.location = true;
+        app.state.library.items.push(item);
+        for tab in [0, 1] {
+            app.state.library.tab = tab;
+            app.state.shown_page = None;
+            for elapsed in [0., 0.34, 0.44, 0.55, 1.2] {
+                let out = ctx.run(
+                    RawInput {
+                        time: Some(tab as f64 * 2. + elapsed),
+                        screen_rect: Some(r(0., 0., 1440., 942.)),
+                        ..Default::default()
+                    },
+                    |ctx| app.frame(ctx),
+                );
+                if elapsed == 0. {
+                    continue;
+                }
+                let mut lines = 0;
+                let mut borders = 0;
+                for s in out.shapes {
+                    let (color, target) = match s.shape {
+                        Shape::LineSegment { points, stroke }
+                            if tab == 0
+                                && points[0].y > 235.
+                                && points[0].y < 340.
+                                && (320. ..380.).contains(&(points[1].x - points[0].x).abs()) =>
+                        {
+                            lines += 1;
+                            (stroke.color, tone().grid)
+                        }
+                        Shape::Rect(b)
+                            if (370. ..400.).contains(&b.rect.width())
+                                && b.rect.height() > 240.
+                                && b.stroke.width > 0. =>
+                        {
+                            borders += 1;
+                            (b.stroke.color, tone().edge)
+                        }
+                        _ => continue,
+                    };
+                    for (value, limit) in color.to_array().into_iter().zip(target.to_array()) {
+                        assert!(value <= limit, "{color:?} exceeds {target:?} at {elapsed}");
+                    }
+                    if elapsed > 1. {
+                        assert_eq!(color, target);
+                    }
+                }
+                assert!(borders > 0);
+                if tab == 0 {
+                    assert_eq!(lines, 3);
+                }
+            }
+        }
+    }
     #[test]
     fn saved_tabs_stay_centered_while_toolbar_items_appear() {
         let ctx = Context::default();

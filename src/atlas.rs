@@ -17,11 +17,14 @@ pub(super) enum SettingsTab {
     Map,
     Interface,
     Storage,
+    Feedback,
     About,
 }
 #[derive(Default)]
 pub struct Settings {
     pub enabled: bool,
+    pub(super) theme_scroll: f32,
+    follow_card: Option<usize>,
     monthly: Option<(Query, zoom::Timeline)>,
     pub(super) next: Option<usize>,
     pub(super) reveal: reveal::Reveal,
@@ -68,12 +71,51 @@ pub fn map_guards(view: Rect, compact: bool) -> Vec<Rect> {
         r(118., m.bottom() - 94., 285., 65.),
     ]
 }
-fn system_palette(ctx: &Context) -> usize {
-    if ctx.system_theme() == Some(Theme::Light) {
-        0
+// The native window needs its icon before egui receives the first theme event.
+#[cfg(windows)]
+fn desktop_theme() -> Option<Theme> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let mut light = 0u32;
+    let mut size = std::mem::size_of_val(&light) as u32;
+    // SAFETY: the buffer is a writable DWORD and both strings are nul-terminated.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            windows_sys::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            windows_sys::w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&raw mut light).cast(),
+            &mut size,
+        )
+    };
+    (status == 0).then_some(if light == 0 {
+        Theme::Dark
     } else {
-        2
+        Theme::Light
+    })
+}
+
+pub(super) fn startup_palette(ctx: Option<&Context>) -> (usize, bool) {
+    let saved = std::fs::read_to_string(palette_path()).unwrap_or_default();
+    if matches!(saved.trim(), "" | "System") && !cfg!(any(test, feature = "proof")) {
+        (system_palette(ctx), true)
+    } else {
+        (
+            THEMES
+                .iter()
+                .position(|t| t.name == saved.trim())
+                .unwrap_or(2),
+            false,
+        )
     }
+}
+
+fn system_palette(ctx: Option<&Context>) -> usize {
+    let theme = ctx.and_then(Context::system_theme);
+    #[cfg(windows)]
+    let theme = theme.or_else(desktop_theme);
+    if theme == Some(Theme::Light) { 0 } else { NOIR }
 }
 fn palette_path() -> std::path::PathBuf {
     library::dir().join("palette.txt")
@@ -103,13 +145,20 @@ fn tab_with_icon(
         on,
         crate::interface::duration(0.18),
     );
-    let col = if on {
-        tone().tab
-    } else if res.hovered() {
-        tone().ink
-    } else {
-        tone().mute
-    };
+    let t = tone();
+    let hover = ui.ctx().animate_bool_with_time(
+        res.id.with("tab-hover"),
+        res.hovered() || res.has_focus(),
+        interface::duration(0.14),
+    );
+    let col = t.mute.lerp_to_gamma(t.ink, hover).lerp_to_gamma(t.tab, h);
+    let highlight = b.shrink2(vec2(0., 8.)).expand2(vec2(5., 0.));
+    if hover > 0. {
+        c.p.rect_filled(highlight, 7, t.tab.gamma_multiply(0.075 * hover));
+    }
+    if res.has_focus() {
+        c.p.rect_stroke(highlight, 7, (1., t.tab), StrokeKind::Inside);
+    }
     let has_icon = icon.is_some();
     if let Some(draw) = icon {
         draw(b.left_center() + vec2(8., 0.), col);
@@ -157,16 +206,8 @@ impl State {
     pub fn atlas_boot(ctx: &Context) -> Self {
         locale::boot();
         let mut state = Self::new();
-        let saved = std::fs::read_to_string(palette_path()).unwrap_or_default();
-        state.atlas.follow_system = saved.trim() == "System" && !cfg!(any(test, feature = "proof"));
-        let i = if state.atlas.follow_system {
-            system_palette(ctx)
-        } else {
-            THEMES
-                .iter()
-                .position(|t| t.name == saved.trim())
-                .unwrap_or(2)
-        };
+        let (i, follow_system) = startup_palette(Some(ctx));
+        state.atlas.follow_system = follow_system;
         activate(i, ctx);
         state.atlas.enabled = true;
         state.camera.atlas = true;
@@ -175,40 +216,28 @@ impl State {
         state.metric = 1;
         state.aggregation = 0;
         state.trends.years = [2006, 2025];
-        if std::env::args().any(|x| x == "--demo") {
-            state.demo();
+        let mut settings = None;
+        for arg in std::env::args_os().skip(1) {
+            settings = Some(match arg.to_str() {
+                Some("--demo") => {
+                    state.demo();
+                    continue;
+                }
+                Some("--appearance-settings") => SettingsTab::Appearance,
+                Some("--language-settings") => SettingsTab::Language,
+                Some("--units-settings") => SettingsTab::Units,
+                Some("--map-settings") => SettingsTab::Map,
+                Some("--interface-settings") => SettingsTab::Interface,
+                Some("--storage-settings") => SettingsTab::Storage,
+                Some("--about-settings") => SettingsTab::About,
+                Some("--feedback-settings") => SettingsTab::Feedback,
+                _ => continue,
+            });
         }
-        let language_settings = std::env::args().any(|x| x == "--language-settings");
-        let units_settings = std::env::args().any(|x| x == "--units-settings");
-        let map_settings = std::env::args().any(|x| x == "--map-settings");
-        let interface_settings = std::env::args().any(|x| x == "--interface-settings");
-        let storage_settings = std::env::args().any(|x| x == "--storage-settings");
-        let about = std::env::args().any(|x| x == "--about-settings");
-        if about
-            || storage_settings
-            || interface_settings
-            || map_settings
-            || units_settings
-            || language_settings
-            || std::env::args().any(|x| x == "--appearance-settings")
-        {
+        if let Some(tab) = settings {
             state.atlas.previous = Some(state.page);
             state.page = Page::Settings;
-            state.atlas.tab = if about {
-                SettingsTab::About
-            } else if storage_settings {
-                SettingsTab::Storage
-            } else if interface_settings {
-                SettingsTab::Interface
-            } else if map_settings {
-                SettingsTab::Map
-            } else if language_settings {
-                SettingsTab::Language
-            } else if units_settings {
-                SettingsTab::Units
-            } else {
-                SettingsTab::Appearance
-            };
+            state.atlas.tab = tab;
         }
         state
     }
@@ -246,7 +275,8 @@ impl State {
             self.page = self.atlas.previous.take().unwrap_or(Page::Explore);
         }
         if self.atlas.enabled && ctx.input(|i| i.key_pressed(Key::F6)) {
-            self.atlas.next = Some((self.atlas.reveal.target() + 1) % THEMES.len());
+            self.atlas.next = Some(next_theme(self.atlas.reveal.target()));
+            self.atlas.follow_card = self.atlas.next;
         }
         let manual = self
             .atlas
@@ -272,7 +302,7 @@ impl State {
             }
         }
         let next = if self.atlas.follow_system {
-            let index = system_palette(ctx);
+            let index = system_palette(Some(ctx));
             (index != self.atlas.reveal.target()).then_some(index)
         } else {
             manual
@@ -289,21 +319,25 @@ impl State {
             )
         } else if self.page == Page::Settings {
             let size = (ctx.screen_rect().size() - window::offset(ctx)).max(vec2(1440., 900.));
-            Some(
+            let card =
                 appearance::card_rect(size, next.unwrap_or_else(|| self.atlas.reveal.target()))
-                    .center()
-                    + interface::origin(ctx),
-            )
+                    .translate(vec2(0., -self.atlas.theme_scroll));
+            let view = r(0., HEAD, size.x, size.y - HEAD - FOOT);
+            let center = if view.intersects(card) {
+                view.intersect(card).center()
+            } else {
+                view.center()
+            };
+            Some(center + interface::origin(ctx))
         } else {
             None
         };
         if let Some(i) = self.atlas.reveal.update(ctx, next, origin) {
             activate(i, ctx);
             if art.theme_id != i {
-                if THEMES[art.theme_id].light || tone().light {
-                    self.streets.pause();
-                    self.streets = Default::default();
-                }
+                // Decoded street tiles contain the palette active when the worker started.
+                self.streets.pause();
+                self.streets = Default::default();
                 art.recolor();
             }
             ctx.request_repaint();
@@ -315,12 +349,7 @@ impl State {
         let p = &c.p;
         p.rect_filled(r(0., 0., 96., h), 0, t.paper.lerp_to_gamma(t.map, 0.10));
         p.vline(95.5, 0. ..=h, (1., t.edge.gamma_multiply(0.42)));
-        p.image(
-            c.art.logo.id(),
-            r(16., 28., 64., 40.),
-            r(0., 0., 1., 1.),
-            if t.light { t.ink } else { Color32::WHITE },
-        );
+        brand::logo(p, r(16., 28., 64., 40.));
         let reset = hit(ui, r(10., 15., 76., 66.));
         hover_hint(ui, &reset, "Clear selection");
         if reset.clicked() && self.pending.is_none() {
@@ -982,7 +1011,7 @@ mod tests {
             };
             let _ = ctx.run(window::windowed(&ctx, input), |ctx| app.frame(ctx));
         };
-        let mut click = |app: &mut Explorer, x, y| {
+        let click = |frame: &mut dyn FnMut(&mut Explorer, Vec<Event>), app: &mut Explorer, x, y| {
             let pos = pos2(x, y);
             for _ in 0..2 {
                 frame(app, vec![Event::PointerMoved(pos)]);
@@ -1000,11 +1029,11 @@ mod tests {
             }
             frame(app, vec![]);
         };
-        click(&mut app, 48., 841.);
+        click(&mut frame, &mut app, 48., 841.);
         assert!(app.state.page == Page::Settings);
-        click(&mut app, 48., 420.);
+        click(&mut frame, &mut app, 48., 420.);
         assert!(app.state.page == Page::Saved);
-        click(&mut app, 961., 46.);
+        click(&mut frame, &mut app, 961., 46.);
         assert!(app.state.page == Page::Analyze);
         let current = app.state.current().unwrap();
         assert_eq!(current.cities.len(), 2);
@@ -1012,25 +1041,44 @@ mod tests {
             assert!((analytics::metrics(&current.cities[i])[0].unwrap() - target).abs() < 0.01);
         }
         let selected = app.state.query;
-        click(&mut app, 48., 841.);
-        for i in 0..4 {
-            let center = appearance::card_rect(vec2(1440., 900.), i).center();
-            click(&mut app, center.x, center.y);
-            click(&mut app, 884., 52.);
+        click(&mut frame, &mut app, 48., 841.);
+        for i in THEME_ORDER {
+            if i == NOIR {
+                let pos = pos2(500., 490.);
+                frame(
+                    &mut app,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::MouseWheel {
+                            unit: MouseWheelUnit::Point,
+                            delta: vec2(0., -1600.),
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+                for _ in 0..10 {
+                    frame(&mut app, vec![]);
+                }
+                assert!(app.state.atlas.theme_scroll > 400.);
+            }
+            let center = appearance::card_rect(vec2(1440., 900.), i).center()
+                - vec2(0., app.state.atlas.theme_scroll);
+            click(&mut frame, &mut app, center.x, center.y);
+            click(&mut frame, &mut app, 884., 52.);
             assert_eq!(palette(), i);
             assert_eq!(app.art.theme_id, i);
         }
         assert_eq!(app.state.query, selected);
-        click(&mut app, 330., 117.);
+        click(&mut frame, &mut app, 330., 117.);
         assert_eq!(app.state.atlas.tab, SettingsTab::Language);
-        click(&mut app, 705., 253.);
+        click(&mut frame, &mut app, 705., 253.);
         assert!(locale::uk());
         assert_eq!(tr("Settings"), "Налаштування");
         assert_eq!(app.state.query, selected);
         assert!(app.state.current().is_some());
-        click(&mut app, 722., 357.);
-        click(&mut app, 709., 463.);
-        click(&mut app, 709., 569.);
+        click(&mut frame, &mut app, 722., 357.);
+        click(&mut frame, &mut app, 709., 463.);
+        click(&mut frame, &mut app, 709., 569.);
         assert_eq!(
             locale::prefs(),
             locale::Preferences {
@@ -1041,18 +1089,18 @@ mod tests {
                 ..Default::default()
             }
         );
-        click(&mut app, 1250., 819.);
+        click(&mut frame, &mut app, 1250., 819.);
         assert_eq!(locale::prefs(), Default::default());
-        click(&mut app, 504., 117.);
+        click(&mut frame, &mut app, 504., 117.);
         assert_eq!(app.state.atlas.tab, SettingsTab::Units);
-        click(&mut app, 705., 246.);
+        click(&mut frame, &mut app, 705., 246.);
         assert!(locale::prefs().custom_active);
         assert_eq!(units::current(), units::Units::METRIC);
-        click(&mut app, 475., 246.);
+        click(&mut frame, &mut app, 475., 246.);
         assert_eq!(units::current(), units::Units::IMPERIAL);
-        click(&mut app, 710., 365.);
-        click(&mut app, 475., 569.);
-        click(&mut app, 680., 675.);
+        click(&mut frame, &mut app, 710., 365.);
+        click(&mut frame, &mut app, 475., 569.);
+        click(&mut frame, &mut app, 680., 675.);
         let custom = units::Units {
             temperature: 2,
             rain: 1,
@@ -1062,10 +1110,10 @@ mod tests {
         assert_eq!(units::current(), custom);
         assert!(locale::prefs().custom_active);
         for (x, expected) in [(250., units::Units::METRIC), (475., units::Units::IMPERIAL)] {
-            click(&mut app, x, 246.);
+            click(&mut frame, &mut app, x, 246.);
             assert_eq!(units::current(), expected);
             assert!(!locale::prefs().custom_active);
-            click(&mut app, 705., 246.);
+            click(&mut frame, &mut app, 705., 246.);
             assert_eq!(units::current(), custom);
         }
         assert_eq!(app.state.query, selected);
@@ -1075,56 +1123,56 @@ mod tests {
                 .abs()
                 < 0.01
         );
-        click(&mut app, 330., 117.);
-        click(&mut app, 1250., 819.);
+        click(&mut frame, &mut app, 330., 117.);
+        click(&mut frame, &mut app, 1250., 819.);
         assert_eq!(units::current(), custom);
-        click(&mut app, 504., 117.);
-        click(&mut app, 1250., 819.);
+        click(&mut frame, &mut app, 504., 117.);
+        click(&mut frame, &mut app, 1250., 819.);
         assert_eq!(units::current(), units::Units::METRIC);
         assert!(!locale::prefs().custom_active);
         assert_eq!(locale::prefs().custom_units, Some(custom));
-        click(&mut app, 592., 117.);
+        click(&mut frame, &mut app, 592., 117.);
         assert_eq!(app.state.atlas.tab, SettingsTab::Map);
         let main_view = app.state.camera.uv;
         let original = app.state.atlas.preview.unwrap().uv;
-        click(&mut app, 1364., 272.);
-        click(&mut app, 795., 214.);
+        click(&mut frame, &mut app, 1364., 272.);
+        click(&mut frame, &mut app, 795., 214.);
         assert!(app.state.atlas.preview.unwrap().uv.width() < original.width());
         assert_eq!(main_view, app.state.camera.uv);
-        click(&mut app, 795., 288.);
-        click(&mut app, 710., 416.);
-        click(&mut app, 806., 537.);
-        click(&mut app, 798., 656.);
+        click(&mut frame, &mut app, 795., 288.);
+        click(&mut frame, &mut app, 710., 416.);
+        click(&mut frame, &mut app, 806., 537.);
+        click(&mut frame, &mut app, 798., 656.);
         let options = locale::prefs().map;
         assert!(!options.labels && !options.borders && !options.remember);
         assert_eq!(options.language, 2);
         assert_eq!(options.sensitivity, 200);
-        click(&mut app, 1300., 672.);
-        click(&mut app, 1250., 819.);
+        click(&mut frame, &mut app, 1300., 672.);
+        click(&mut frame, &mut app, 1250., 819.);
         assert_eq!(locale::prefs().map, map::Options::default());
         assert_eq!(app.state.atlas.preview.unwrap().uv, original);
         assert_eq!(locale::prefs().custom_units, Some(custom));
-        click(&mut app, 48., 240.);
-        click(&mut app, 208., 190.);
+        click(&mut frame, &mut app, 48., 240.);
+        click(&mut frame, &mut app, 208., 190.);
         assert!(app.state.menu == Some(Menu::Aggregation));
-        click(&mut app, 208., 283.);
+        click(&mut frame, &mut app, 208., 283.);
         assert_eq!(app.state.aggregation, 1);
-        click(&mut app, 450., 120.);
+        click(&mut frame, &mut app, 450., 120.);
         assert_eq!(app.state.metric, 2);
-        click(&mut app, 45., 331.);
+        click(&mut frame, &mut app, 45., 331.);
         assert!(app.state.page == Page::Trends);
         assert!(app.state.trends.current().is_some());
-        click(&mut app, 420., 189.);
+        click(&mut frame, &mut app, 420., 189.);
         assert!(app.state.menu == Some(Menu::Season));
-        click(&mut app, 420., 282.);
+        click(&mut frame, &mut app, 420., 282.);
         assert_eq!(app.state.trends.season, 1);
-        click(&mut app, 45., 417.);
+        click(&mut frame, &mut app, 45., 417.);
         assert!(app.state.page == Page::Saved);
-        click(&mut app, 288., 118.);
-        click(&mut app, 45., 156.);
+        click(&mut frame, &mut app, 288., 118.);
+        click(&mut frame, &mut app, 45., 156.);
         assert!(app.state.page == Page::Explore);
         let query = app.state.query;
-        click(&mut app, 235., 48.);
+        click(&mut frame, &mut app, 235., 48.);
         assert!(app.state.menu == Some(Menu::City));
         assert_eq!(app.state.query, query);
     }
@@ -1168,7 +1216,7 @@ mod tests {
                     }
             );
         }
-        assert_eq!(palette(), (original + 1) % THEMES.len());
+        assert_eq!(palette(), next_theme(original));
     }
     #[test]
     fn system_thumb_moves_on_press_and_reverts_if_cancelled() {
@@ -1281,7 +1329,7 @@ mod tests {
             );
         }
         assert!(app.state.atlas.follow_system);
-        for (theme, index) in [(Theme::Light, 0), (Theme::Dark, 2), (Theme::Light, 0)] {
+        for (theme, index) in [(Theme::Light, 0), (Theme::Dark, NOIR), (Theme::Light, 0)] {
             for _ in 0..2 {
                 frame(&mut app, theme, vec![]);
             }
@@ -1308,110 +1356,140 @@ mod tests {
             art: Art::new(&ctx),
         };
         let mut now = 0.;
-        for (language, tab) in [1, 2].into_iter().flat_map(|l| {
-            [
-                SettingsTab::Appearance,
-                SettingsTab::Language,
-                SettingsTab::Units,
-                SettingsTab::Map,
-                SettingsTab::Interface,
-                SettingsTab::Storage,
-                SettingsTab::About,
-            ]
-            .map(|t| (l, t))
-        }) {
-            locale::set(locale::Preferences {
-                language,
-                units: if language == 2 {
-                    units::Units {
-                        temperature: 2,
-                        rain: 1,
-                        wind: 1,
-                        solar: 1,
-                    }
-                } else {
-                    units::Units::IMPERIAL
-                },
-                ..Default::default()
-            });
-            app.state.atlas.tab = tab;
-            for scale in [1., 1.25, 1.5, 1.75, 2.] {
-                for page in [
-                    Page::Explore,
-                    Page::Analyze,
-                    Page::Trends,
-                    Page::Saved,
-                    Page::Settings,
-                ] {
-                    if tab != SettingsTab::Appearance && page != Page::Settings {
-                        continue;
-                    }
-                    app.state.page = page;
-                    for step in 0..4 {
-                        let bounds = Rect::from_min_size(
-                            Pos2::ZERO,
-                            vec2(1920., 1080.) / (scale * ctx.zoom_factor()),
-                        );
-                        now += 2.;
-                        let mut input = RawInput {
-                            time: Some(now),
-                            screen_rect: Some(bounds),
-                            ..Default::default()
-                        };
-                        input
-                            .viewports
-                            .get_mut(&ViewportId::ROOT)
-                            .unwrap()
-                            .native_pixels_per_point = Some(scale);
-                        let out = ctx.run(input, |ctx| app.frame(ctx));
-                        if step != 3 {
+        for family in 0..font_choices().len() {
+            for (language, tab) in [1, 2].into_iter().flat_map(|l| {
+                [
+                    SettingsTab::Appearance,
+                    SettingsTab::Language,
+                    SettingsTab::Units,
+                    SettingsTab::Map,
+                    SettingsTab::Interface,
+                    SettingsTab::Storage,
+                    SettingsTab::Feedback,
+                    SettingsTab::About,
+                ]
+                .map(|t| (l, t))
+            }) {
+                locale::set(locale::Preferences {
+                    language,
+                    interface: interface::Options {
+                        font: family,
+                        density: [1, 0, 2, 1][family],
+                        ..Default::default()
+                    },
+                    units: if language == 2 {
+                        units::Units {
+                            temperature: 2,
+                            rain: 1,
+                            wind: 1,
+                            solar: 1,
+                        }
+                    } else {
+                        units::Units::IMPERIAL
+                    },
+                    ..Default::default()
+                });
+                app.state.atlas.tab = tab;
+                for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                    for page in [
+                        Page::Explore,
+                        Page::Analyze,
+                        Page::Trends,
+                        Page::Saved,
+                        Page::Settings,
+                    ] {
+                        if tab != SettingsTab::Appearance && page != Page::Settings {
                             continue;
                         }
-                        assert!((out.pixels_per_point * bounds.height() - 1080.).abs() < 1.);
-                        let mut n = 0;
-                        let mut city_labels = [0; 5];
-                        for shape in out.shapes {
-                            let Shape::Text(t) = shape.shape else {
-                                continue;
+                        app.state.page = page;
+                        for step in 0..4 {
+                            let bounds = Rect::from_min_size(
+                                Pos2::ZERO,
+                                vec2(1920., 1080.) / (scale * ctx.zoom_factor()),
+                            );
+                            now += 2.;
+                            let mut input = RawInput {
+                                time: Some(now),
+                                screen_rect: Some(bounds),
+                                ..Default::default()
                             };
-                            let rect = Rect::from_min_size(t.pos, t.galley.size());
-                            if !rect.intersects(shape.clip_rect) {
+                            input
+                                .viewports
+                                .get_mut(&ViewportId::ROOT)
+                                .unwrap()
+                                .native_pixels_per_point = Some(scale);
+                            let out = ctx.run(input, |ctx| app.frame(ctx));
+                            if step != 3 {
                                 continue;
                             }
-                            n += 1;
-                            if page == Page::Settings {
-                                for (i, count) in city_labels.iter_mut().enumerate() {
-                                    if t.galley.text() == locale::city(i) {
-                                        *count += 1;
+                            assert!((out.pixels_per_point * bounds.height() - 1080.).abs() < 1.);
+                            let mut n = 0;
+                            let mut city_labels = [0; 5];
+                            let mut labels: Vec<(Rect, String)> = Vec::new();
+                            for shape in out.shapes {
+                                let Shape::Text(t) = shape.shape else {
+                                    continue;
+                                };
+                                let rect = Rect::from_min_size(t.pos, t.galley.size());
+                                if !rect.intersects(shape.clip_rect) {
+                                    continue;
+                                }
+                                n += 1;
+                                let label = t.galley.text();
+                                assert!(
+                                    !t.galley.elided,
+                                    "Truncated text at {scale}x, font {family}: {label}"
+                                );
+                                let clipped = rect.intersect(shape.clip_rect);
+                                for (prev, txt) in &labels {
+                                    let overlap = clipped.intersect(*prev);
+                                    if overlap.width() > 1. && overlap.height() > 3. && txt != label
+                                    {
+                                        panic!(
+                                            "Labels overlap at {scale}x, font {family}, {tab:?}: {txt} / {label}"
+                                        );
                                     }
                                 }
+                                labels.push((clipped, label.to_owned()));
+                                if page == Page::Settings {
+                                    for (i, count) in city_labels.iter_mut().enumerate() {
+                                        if t.galley.text() == locale::city(i) {
+                                            *count += 1;
+                                        }
+                                    }
+                                }
+                                assert!(
+                                    bounds.expand(1.).contains_rect(rect),
+                                    "{} at {scale}x: {rect:?} / {bounds:?}",
+                                    t.galley.text()
+                                );
+                                assert!(
+                                    rect.height() * out.pixels_per_point >= 11.,
+                                    "{} at {scale}x",
+                                    t.galley.text()
+                                );
                             }
-                            assert!(
-                                bounds.expand(1.).contains_rect(rect),
-                                "{} at {scale}x: {rect:?} / {bounds:?}",
-                                t.galley.text()
-                            );
-                            assert!(
-                                rect.height() * out.pixels_per_point >= 11.,
-                                "{} at {scale}x",
-                                t.galley.text()
-                            );
-                        }
-                        assert!(n >= 10);
-                        if page == Page::Settings
-                            && !matches!(
-                                tab,
-                                SettingsTab::Map
-                                    | SettingsTab::Interface
-                                    | SettingsTab::Storage
-                                    | SettingsTab::About
-                            )
-                        {
-                            let maps = if tab == SettingsTab::Appearance { 4 } else { 1 };
-                            assert!(
-                                city_labels.iter().all(|&count| count >= maps),
-                                "Missing preview labels at {scale}x: {city_labels:?}"
-                            );
+                            assert!(n >= 10);
+                            if page == Page::Settings
+                                && !matches!(
+                                    tab,
+                                    SettingsTab::Map
+                                        | SettingsTab::Interface
+                                        | SettingsTab::Storage
+                                        | SettingsTab::Feedback
+                                        | SettingsTab::About
+                                )
+                            {
+                                let maps = if tab == SettingsTab::Appearance {
+                                    THEMES.len() / 2
+                                } else {
+                                    1
+                                };
+                                assert!(
+                                    city_labels.iter().all(|&count| count >= maps),
+                                    "Missing preview labels at {scale}x: {city_labels:?}"
+                                );
+                            }
                         }
                     }
                 }
@@ -1421,7 +1499,9 @@ mod tests {
     }
     #[test]
     fn atlas_all_themes_and_pages_render() {
-        for (language, index) in (1..=2).flat_map(|lang| (0..4).map(move |index| (lang, index))) {
+        for (language, index) in
+            (1..=2).flat_map(|lang| (0..THEMES.len()).map(move |index| (lang, index)))
+        {
             locale::set(locale::Preferences {
                 language,
                 units: if language == 2 {

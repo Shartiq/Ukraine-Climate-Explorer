@@ -142,7 +142,7 @@ fn append(dir: &Path, today: NaiveDate, line: &str) -> io::Result<()> {
         .create(true)
         .append(true)
         .open(path)?;
-    if file.metadata()?.len() + line.len() as u64 + 1 <= 256 * 1024 {
+    if file.metadata()?.len() + (line.len() as u64) < 256 * 1024 {
         writeln!(file, "{line}")?;
     }
     Ok(())
@@ -227,6 +227,27 @@ mod tests {
         assert!(state.pending.is_none() && state.message.is_none());
     }
 
+    #[test]
+    fn superseded_request_releases_controls_before_network_finishes() {
+        let mut state = State::new();
+        let report = data::example();
+        let query = report.query;
+        state.query = query.into();
+        state.report = Some(report);
+        let (tx, rx) = mpsc::channel();
+        state.pending = Some(Pending {
+            rx,
+            query,
+            trend: false,
+        });
+        state.query.comparison = None;
+        state.poll();
+        assert!(state.pending.is_none());
+        assert!(tx.send(Err(LoadError(None, Timeout))).is_err());
+        assert!(state.message.is_none());
+        state.query = query.into();
+        assert!(state.current().is_some());
+    }
     #[test]
     fn retry_click_reloads_bundled_report_after_fade() {
         let ctx = Context::default();

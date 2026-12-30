@@ -153,11 +153,17 @@ impl Updates {
             .flatten()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        Self::from_prefs(prefs)
+    }
+    fn from_prefs(prefs: Preferences) -> Self {
+        // An unsuccessful check advances last_attempt only. Do not claim
+        // the installed version is current after restarting offline.
+        let failed = prefs.last_attempt > prefs.last_checked;
         Self {
             prefs,
             after: Instant::now() + Duration::from_secs(5),
             pending: None,
-            error: None,
+            error: failed.then_some("The last update check failed. Try again."),
             show: false,
             unsaved: false,
         }
@@ -282,7 +288,7 @@ impl Updates {
             ("Ready to check GitHub Releases.".to_owned(), t.mute)
         };
         let pt = pos2(x + 6., 417.);
-        if busy && interface::duration(1.) > 0. {
+        if busy && !interface::options().reduced {
             let angle = ui.input(|i| i.time) as f32 * 5.;
             p.add(Shape::line(
                 (0..20)
@@ -333,11 +339,11 @@ impl Updates {
             {
                 ui.ctx().open_url(OpenUrl::new_tab(rel.page()));
             }
-            if c.button(
+            if c.icon_button(
                 ui,
                 r(edge - 40., 443., 40., 40.),
-                Some(12),
-                "",
+                12,
+                "Check for updates",
                 Kind::Normal,
             ) {
                 self.start(ui.ctx());
@@ -414,12 +420,7 @@ impl State {
                 let t = tone();
                 let x = b.left() + 16.;
                 let y = b.top();
-                p.image(
-                    art.app_icon.id(),
-                    r(x, y + 16., 42., 42.),
-                    r(0., 0., 1., 1.),
-                    Color32::WHITE,
-                );
+                brand::badge(p, r(x, y + 16., 42., 42.));
                 text(p, x + 54., y + 26., "Update available", 16., t.ink);
                 text(
                     p,
@@ -429,11 +430,11 @@ impl State {
                     13.,
                     t.mute,
                 );
-                if c.button(
+                if c.icon_button(
                     ui,
                     r(b.right() - 43., y + 6., 36., 36.),
-                    Some(8),
-                    "",
+                    8,
+                    "Dismiss notification",
                     Kind::Plain,
                 ) {
                     self.updates.show = false;
@@ -504,6 +505,50 @@ mod tests {
         raw["assets"][0]["browser_download_url"] =
             format!("{REPO}/releases/download/v9.10.0/{name}").into();
         assert!(parse(raw.to_string().as_bytes()).unwrap().setup);
+    }
+    #[test]
+    fn failed_check_survives_restart_and_recovers() {
+        let mut updates = Updates::load();
+        let current = || Release {
+            tag: format!("v{}", env!("CARGO_PKG_VERSION")),
+            setup: true,
+        };
+        updates.finish(Ok(current()), 100);
+        updates.finish(Err(UNAVAILABLE), 200);
+        let stored = serde_json::to_vec(&updates.prefs).unwrap();
+        let mut restarted = Updates::from_prefs(serde_json::from_slice(&stored).unwrap());
+        assert!(restarted.error.is_some());
+        assert_eq!(restarted.prefs.last_checked, Some(100));
+        assert!(!restarted.available());
+        restarted.finish(Ok(current()), 300);
+        assert!(Updates::from_prefs(restarted.prefs).error.is_none());
+    }
+    #[test]
+    fn daily_schedule_and_new_version_reset_reminder() {
+        let mut u = Updates::load();
+        u.sample(true);
+        let t = u.prefs.last_checked.unwrap();
+        assert!(!u.prefs.due(t + DAY - 1));
+        assert!(u.prefs.due(t + DAY));
+        u.prefs.remind_after = Some(t + DAY);
+        u.finish(
+            Ok(Release {
+                tag: "v9.10.0".into(),
+                setup: true,
+            }),
+            t + 10,
+        );
+        assert_eq!(u.prefs.remind_after, Some(t + DAY));
+        u.finish(
+            Ok(Release {
+                tag: "v9.10.1".into(),
+                setup: true,
+            }),
+            t + 20,
+        );
+        assert_eq!(u.prefs.remind_after, None);
+        u.prefs.automatic = false;
+        assert!(!u.prefs.due(t + DAY * 2));
     }
     #[test]
     fn schedule_preserves_previous_success() {

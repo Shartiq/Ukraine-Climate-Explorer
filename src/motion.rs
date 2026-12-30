@@ -250,31 +250,35 @@ impl<'p> Motion<'p> {
                 }
                 return;
             }
-            let bounds = list
-                .all_entries()
-                .skip(start.0)
-                .fold(Rect::NOTHING, |rect, s| {
-                    let visible = s.shape.visual_bounding_rect().intersect(s.clip_rect);
-                    if visible.is_positive() {
-                        rect.union(visible)
-                    } else {
-                        rect
-                    }
-                });
-            if !bounds.is_finite() {
-                return;
+            // Opacity-only transitions (reduced motion) need no bounds or transforms.
+            if scale_from != 1. || offset != Vec2::ZERO {
+                let bounds = list
+                    .all_entries()
+                    .skip(start.0)
+                    .fold(Rect::NOTHING, |rect, s| {
+                        let visible = s.shape.visual_bounding_rect().intersect(s.clip_rect);
+                        if visible.is_positive() {
+                            rect.union(visible)
+                        } else {
+                            rect
+                        }
+                    });
+                if !bounds.is_finite() {
+                    return;
+                }
+                let scaling = scale_from + (1. - scale_from) * progress;
+                // Zoom around this group's center, independently of viewport size.
+                let translation =
+                    bounds.center().to_vec2() * (1. - scaling) + offset * (1. - progress);
+                list.transform_range(
+                    start,
+                    end,
+                    emath::TSTransform {
+                        scaling,
+                        translation,
+                    },
+                );
             }
-            let scaling = scale_from + (1. - scale_from) * progress;
-            // Zoom around this group's center, independently of viewport size.
-            let translation = bounds.center().to_vec2() * (1. - scaling) + offset * (1. - progress);
-            list.transform_range(
-                start,
-                end,
-                emath::TSTransform {
-                    scaling,
-                    translation,
-                },
-            );
             for i in start.0..end.0 {
                 list.mutate_shape(ShapeIdx(i), |s| {
                     if let Shape::Text(t) = &mut s.shape {

@@ -4,6 +4,7 @@ mod address;
 mod analytics;
 mod atlas;
 mod border;
+mod brand;
 mod chart;
 mod data;
 mod dropdown;
@@ -112,6 +113,7 @@ struct State {
     analyze_zoom: [zoom::Timeline; 2],
     pending: Option<Pending>,
     message: Option<Notice>,
+    drafts: [about::feedback::Draft; 3],
     export_requested: bool,
     menu: Option<Menu>,
     picker: dropdown::Picker,
@@ -145,6 +147,7 @@ impl State {
             analyze_zoom: Default::default(),
             pending: None,
             message: None,
+            drafts: Default::default(),
             export_requested: false,
             menu: None,
             picker: Default::default(),
@@ -191,19 +194,29 @@ impl State {
             return;
         }
         let Some(task) = &self.pending else { return };
-        let result = match task.rx.try_recv() {
-            Err(TryRecvError::Empty) => return,
-            Err(_) => Err(data::LoadError(None, data::Problem::Interrupted)),
-            Ok(result) => result,
-        };
-        let task = self.pending.take().unwrap();
         let current = if task.trend {
             self.trends.query()
         } else {
             self.query.request()
         };
         if current != Some(task.query) {
+            // Detach a superseded request immediately. Its reply belongs to its own channel.
+            self.pending = None;
             return;
+        }
+        let result = match task.rx.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(_) => Err(data::LoadError(None, data::Problem::Interrupted)),
+            Ok(result) => result,
+        };
+        let task = self.pending.take().unwrap();
+        if result
+            .as_ref()
+            .is_ok_and(|r| r.cities.iter().any(|c| c.stale))
+        {
+            self.message = Some(Notice::Info(
+                "NASA POWER could not refresh all data. Showing a saved copy for the same location and dates.",
+            ));
         }
         match result {
             Err(e) => self.message = Some(Failure::load(e, task.trend)),
@@ -247,12 +260,7 @@ impl State {
     }
     fn sidebar(&mut self, ui: &mut Ui, c: &Canvas) {
         c.glass(r(32., 32., 93., 440.));
-        c.p.image(
-            c.art.logo.id(),
-            r(47., 56., 64., 40.),
-            r(0., 0., 1., 1.),
-            Color32::WHITE,
-        );
+        brand::logo(&c.p, r(47., 56., 64., 40.));
         let reset = hit(ui, r(44., 44., 69., 64.));
         hover_hint(ui, &reset, "Reset all");
         if reset.clicked() && self.pending.is_none() {
@@ -318,7 +326,7 @@ fn hover_hint(ui: &Ui, response: &Response, msg: &str) {
     if interface::options().tooltips && response.hovered() && !response.is_pointer_button_down_on()
     {
         let delay = 0.32;
-        let elapsed = ui.input(|i| i.pointer.time_since_last_movement()) as f32;
+        let elapsed = ui.input(|i| i.pointer.time_since_last_movement());
         if elapsed >= delay {
             egui_tooltip(ui, msg);
         } else {
@@ -371,10 +379,10 @@ impl eframe::App for Explorer {
         } else {
             prefs.map.position = None;
         }
-        if prefs != locale::prefs() {
-            if let Err(error) = locale::save(prefs) {
-                failure::log("map preferences", error.kind());
-            }
+        if prefs != locale::prefs()
+            && let Err(error) = locale::save(prefs)
+        {
+            failure::log("map preferences", error.kind());
         }
     }
     #[cfg(feature = "proof")]
@@ -404,11 +412,17 @@ impl eframe::App for Explorer {
         #[cfg(feature = "proof")]
         self.proof(ctx);
         self.frame(ctx);
+        #[cfg(windows)]
+        brand::taskbar::update(ctx, _frame);
         #[cfg(feature = "proof")]
         if proof::latency_mode() {
             proof::sample_switch(ctx);
         }
         self.state.storage_dialog(ctx, _frame);
+        #[cfg(windows)]
+        if let Some(Notice::Feedback(form)) = &mut self.state.message {
+            form.pick_screenshot(ctx, _frame);
+        }
         // Run the native owner-modal dialog outside the dashboard's UI pass.
         if std::mem::take(&mut self.state.export_requested) {
             let dir = self.state.storage.folder();
@@ -499,9 +513,6 @@ impl Explorer {
                     Some(a.map(ui, &mut self.art))
                 } else {
                     a.streets.pause();
-                    if a.page == Page::Settings && a.atlas.tab == atlas::SettingsTab::Map {
-                        self.art.prepare_detail(ctx);
-                    }
                     None
                 };
                 let c = Canvas {
@@ -552,6 +563,7 @@ impl Explorer {
                     ctx.request_repaint();
                 }
             });
+        self.art.finish_map_frame(ctx);
         if workspace_page == a.page {
             interface::scroll(ctx, a, bounds.size() - size, shift);
         }
@@ -561,6 +573,7 @@ impl Explorer {
             && message.show(ctx, &self.art, files::open_folder)
         {
             match a.message.take() {
+                Some(Notice::Feedback(f)) => f.keep(&mut a.drafts),
                 Some(Notice::Confirm {
                     accepted: true,
                     operation,

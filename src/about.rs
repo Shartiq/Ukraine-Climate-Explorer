@@ -60,29 +60,9 @@ fn platform() -> String {
 fn external(ctx: &Context, url: &str) {
     ctx.open_url(OpenUrl::new_tab(url));
 }
-fn mockup(p: &Painter, x: f32, y: f32, w: f32, label: &str, arrow: bool) {
-    let t = tone();
-    let rect = r(x, y, w, 40. + interface::density() * 4.);
-    let ink = t.mute.gamma_multiply(0.68);
-    p.rect(
-        rect,
-        7,
-        t.grid.gamma_multiply(0.18),
-        (1., t.grid),
-        StrokeKind::Inside,
-    );
-    if arrow {
-        text(p, x + 17., rect.center().y, label, 13., ink);
-        let at = rect.right_center() - vec2(21., 0.);
-        p.line_segment([at + vec2(-4., 4.), at + vec2(4., -4.)], (1.4, ink));
-        p.add(Shape::line(
-            vec![at - vec2(4., 4.), at + vec2(4., -4.), at + vec2(4., 4.)],
-            (1.4, ink),
-        ));
-    } else {
-        center(p, rect.center(), label, 13., ink);
-    }
-}
+#[path = "feedback.rs"]
+pub(super) mod feedback;
+
 impl State {
     pub fn about_page(&mut self, ui: &mut Ui, c: &Canvas, x: f32, right: f32, footer: f32) {
         let p = &c.p;
@@ -94,12 +74,7 @@ impl State {
         let w = right - start;
         let d = interface::density();
         fx.panel(0., vec2(0., 5.));
-        p.image(
-            c.art.app_icon.id(),
-            r(x, 189., 80., 80.),
-            r(0., 0., 1., 1.),
-            Color32::WHITE,
-        );
+        brand::badge(p, r(x, 189., 80., 80.));
         text(p, x + 102., 211., "Ukraine Climate Explorer", 25., t.ink);
         text(
             p,
@@ -136,16 +111,43 @@ impl State {
             external(ui.ctx(), REPO);
         }
         let half = (width - 12.) * 0.5;
-        mockup(p, x, 673. + d * 3., half, "Report a bug", true);
-        mockup(
+        for (i, kind) in [feedback::Topic::Bug, feedback::Topic::Idea]
+            .into_iter()
+            .enumerate()
+        {
+            let rect = r(
+                x + i as f32 * (half + 12.),
+                673. + d * 3.,
+                half,
+                40. + d * 4.,
+            );
+            let response = hit(ui, rect);
+            let (shape, ink) = control(p, rect, &response, Kind::Normal, false);
+            p.add(shape);
+            kind.icon(p, rect.left_center() + vec2(22., 0.), t.tab);
+            text(
+                p,
+                rect.left() + 41.,
+                rect.center().y,
+                kind.label(),
+                13.,
+                ink,
+            );
+            if response.clicked() {
+                self.message = Some(Notice::Feedback(feedback::Form::new(
+                    kind,
+                    &mut self.drafts,
+                )));
+            }
+        }
+        text(
             p,
-            x + half + 12.,
-            673. + d * 3.,
-            half,
-            "Suggest a feature",
-            true,
+            x,
+            742. + d * 4.,
+            "Review your draft before posting it on GitHub.",
+            13.,
+            t.mute,
         );
-        text(p, x, 742. + d * 4., "Feedback forms · Mockup", 13., t.mute);
         fx.panel(45., vec2(5., 0.));
         p.vline(edge + 37., 191. ..=footer - 75., (1., t.grid));
         text(p, start, 205., "Data sources", 17., t.ink);
@@ -521,8 +523,14 @@ mod tests {
             }
             links
         };
-        for (x, y) in [(380., 463.), (755., 516.), (240., 691.), (610., 691.)] {
+        for (x, y) in [(380., 463.), (755., 516.)] {
             assert!(click(&mut app, x, y).is_empty());
+            assert!(app.state.message.is_none());
+        }
+        for (x, topic) in [(240., feedback::Topic::Bug), (610., feedback::Topic::Idea)] {
+            assert!(click(&mut app, x, 691.).is_empty());
+            assert!(matches!(&app.state.message,Some(Notice::Feedback(f)) if f.topic==topic));
+            assert!(click(&mut app, 100., 300.).is_empty());
             assert!(app.state.message.is_none());
         }
         app.state.updates.sample(false);

@@ -24,10 +24,16 @@ pub(super) struct Backup {
 #[derive(Default, Clone, Copy)]
 struct Usage {
     tiles: u64,
+    climate: u64,
     saved: u64,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cache {
+    Map,
+    Climate,
+}
 pub(super) enum Operation {
-    Clear,
+    Clear(Cache),
     Restore(Box<Backup>),
 }
 enum Action {
@@ -40,7 +46,7 @@ pub struct Storage {
     config: Config,
     usage: Option<Usage>,
     job: Option<Receiver<io::Result<Usage>>>,
-    clearing: bool,
+    clearing: Option<Cache>,
     refreshed: Option<Instant>,
     failed: bool,
     action: Option<Action>,
@@ -56,8 +62,11 @@ fn tile(name: &str) -> bool {
             .is_some_and(|s| s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u32>().is_ok())
     }) && parts.next().is_none()
 }
-fn scan(dir: &Path, clear: bool) -> io::Result<Usage> {
-    let mut usage = Usage::default();
+fn scan(dir: &Path, clear: Option<Cache>) -> io::Result<Usage> {
+    let mut usage = Usage {
+        climate: data::cache::usage(dir, clear == Some(Cache::Climate))?,
+        ..Default::default()
+    };
     match fs::metadata(dir.join("saved.json")) {
         Ok(m) => usage.saved = m.len(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
@@ -85,7 +94,7 @@ fn scan(dir: &Path, clear: bool) -> io::Result<Usage> {
         if !f.file_name().to_str().is_some_and(tile) || !f.file_type()?.is_file() {
             continue;
         }
-        if clear {
+        if clear == Some(Cache::Map) {
             fs::remove_file(f.path())?;
         } else {
             usage.tiles += f.metadata()?.len();
@@ -199,13 +208,13 @@ impl Storage {
         self.config = c;
         Ok(())
     }
-    fn start(&mut self, ctx: &Context, clear: bool) {
+    fn start(&mut self, ctx: &Context, clear: Option<Cache>) {
         let (tx, rx) = mpsc::channel();
         self.job = Some(rx);
         self.clearing = clear;
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            if clear {
+            if clear == Some(Cache::Map) {
                 streets::invalidate_downloads();
             }
             let _ = tx.send(scan(&library::dir(), clear));
@@ -217,6 +226,10 @@ impl State {
     pub fn storage_update(&mut self, ctx: &Context) {
         let s = &mut self.storage;
         let active = self.page == Page::Settings && self.atlas.tab == atlas::SettingsTab::Storage;
+        // Keep the completion notice queued while another dialog owns the screen.
+        if s.clearing.is_some() && self.message.is_some() {
+            return;
+        }
         if let Some(rx) = &s.job {
             let result = match rx.try_recv() {
                 Ok(v) => v,
@@ -227,11 +240,23 @@ impl State {
             s.refreshed = Some(Instant::now());
             s.failed = result.is_err();
             s.usage = result.ok();
-            if std::mem::take(&mut s.clearing) {
+            if let Some(cache) = s.clearing.take() {
+                let climate = cache == Cache::Climate;
                 self.message = Some(if s.failed {
-                    Notice::StorageError(tr("Could not clear the map cache.").into())
+                    Notice::StorageError(
+                        tr(if climate {
+                            "Could not clear the climate cache."
+                        } else {
+                            "Could not clear the map cache."
+                        })
+                        .into(),
+                    )
                 } else {
-                    Notice::Info("Map cache cleared.")
+                    Notice::Info(if climate {
+                        "Climate cache cleared."
+                    } else {
+                        "Map cache cleared."
+                    })
                 });
             }
         }
@@ -243,7 +268,7 @@ impl State {
             && s.refreshed
                 .is_none_or(|v| v.elapsed() >= Duration::from_secs(10))
         {
-            s.start(ctx, false);
+            s.start(ctx, None);
         }
         ctx.request_repaint_after(Duration::from_secs(10));
     }
@@ -270,10 +295,12 @@ impl State {
             self.atlas.follow_system = b.palette == "System";
             self.atlas.next = THEMES.iter().position(|t| t.name == b.palette);
             self.message = Some(Notice::Info("Backup restored."));
-        } else {
-            self.streets.pause();
-            self.streets = Default::default();
-            s.start(ctx, true);
+        } else if let Operation::Clear(cache) = operation {
+            if cache == Cache::Map {
+                self.streets.pause();
+                self.streets = Default::default();
+            }
+            s.start(ctx, Some(cache));
         }
         ctx.request_repaint();
     }
@@ -455,10 +482,10 @@ impl State {
         text(p, x, 249., "Map cache", 15., t.ink);
         end(p, edge, 249., value(u.tiles), 14., t.mute);
         let clear = r(x, 273., width, 40.);
-        if u.tiles > 0 && !s.clearing {
+        if u.tiles > 0 && s.clearing.is_none() {
             if c.button(ui, clear, None, "Clear map cache", Kind::Normal) {
                 self.message = Some(Notice::Confirm {
-                    operation: Operation::Clear,
+                    operation: Operation::Clear(Cache::Map),
                     title: "Clear map cache?",
                     detail: locale::msg(
                         "This will free up {0}. Map tiles will download again when needed. Saved studies and locations will stay on this device.",
@@ -472,7 +499,7 @@ impl State {
             disabled(
                 c,
                 clear,
-                if s.clearing {
+                if s.clearing == Some(Cache::Map) {
                     "Clearing…"
                 } else {
                     "Clear map cache"
@@ -480,8 +507,32 @@ impl State {
             );
         }
         text(p, x, 349. + pad, "Climate data cache", 15., t.ink);
-        end(p, edge, 349. + pad, "Mockup · v0.2.0", 13., t.mute);
-        disabled(c, r(x, 373. + pad, width, 40.), "Clear climate cache");
+        end(p, edge, 349. + pad, value(u.climate), 14., t.mute);
+        let clear = r(x, 373. + pad, width, 40.);
+        if u.climate > 0 && s.clearing.is_none() {
+            if c.button(ui, clear, None, "Clear climate cache", Kind::Normal) {
+                self.message = Some(Notice::Confirm {
+                    operation: Operation::Clear(Cache::Climate),
+                    title: "Clear climate cache?",
+                    detail: locale::msg(
+                        "Free up {0}? Offline copies of NASA POWER data will be removed. Saved studies and locations will stay on this device.",
+                        &[&amount(u.climate)],
+                    ),
+                    button: "Clear cache",
+                    accepted: false,
+                });
+            }
+        } else {
+            disabled(
+                c,
+                clear,
+                if s.clearing == Some(Cache::Climate) {
+                    "Clearing…"
+                } else {
+                    "Clear climate cache"
+                },
+            );
+        }
         line(p, x, 447. + pad, width);
         text(p, x, 482. + pad, "Export folder", 17., t.ink);
         let dir = s.folder();
@@ -585,7 +636,9 @@ impl State {
         };
         let map = anim("storage-map", u.tiles);
         let saved = anim("storage-library", u.saved);
-        text(p, start, 272., value(map + saved), 38., t.ink);
+        let climate = anim("storage-climate", u.climate);
+        let total = map + saved + climate;
+        text(p, start, 272., value(total), 38., t.ink);
         text(
             p,
             start,
@@ -593,16 +646,21 @@ impl State {
             if s.failed {
                 "Cannot read local storage."
             } else {
-                "Map cache and saved library"
+                "Caches and saved library"
             },
             14.,
             t.mute,
         );
         let bar = r(start, 350., w, 13.);
         p.rect_filled(bar, 6, t.grid);
-        if map + saved > 0 {
-            let split = start + w * map as f32 / (map + saved) as f32;
-            for (l, h, col) in [(start, split, t.tab), (split, right, success())] {
+        if total > 0 {
+            let split = start + w * map as f32 / total as f32;
+            let next = start + w * (map + climate) as f32 / total as f32;
+            for (l, h, col) in [
+                (start, split, t.tab),
+                (split, next, t.cold),
+                (next, right, success()),
+            ] {
                 if h > l {
                     p.with_clip_rect(r(l, bar.top(), h - l, bar.height()))
                         .rect_filled(bar, 6, col);
@@ -611,7 +669,7 @@ impl State {
         }
         for (i, (name, col, v)) in [
             ("Map cache", t.tab, value(u.tiles)),
-            ("Climate data cache", t.cold, tr("Mockup").into()),
+            ("Climate data cache", t.cold, value(u.climate)),
             ("Saved library", success(), value(u.saved)),
         ]
         .into_iter()
@@ -620,7 +678,7 @@ impl State {
             let y = 405. + i as f32 * (43. + pad);
             p.circle_filled(pos2(start + 5., y), 4.5, col);
             text(p, start + 22., y, name, 14., t.mute);
-            end(p, right, y, v, 14., if i == 1 { t.mute } else { t.ink });
+            end(p, right, y, v, 14., t.ink);
         }
         line(p, start, 536., w);
         for (i, (name, n)) in [("Saved studies", studies), ("Saved locations", locations)]
@@ -670,13 +728,11 @@ impl State {
             Some(12),
             "Reset defaults",
             Kind::Normal,
-        ) {
-            if let Err(e) = s.persist(Config {
-                export: None,
-                ..s.config.clone()
-            }) {
-                self.message = Some(Notice::StorageError(e));
-            }
+        ) && let Err(e) = s.persist(Config {
+            export: None,
+            ..s.config.clone()
+        }) {
+            self.message = Some(Notice::StorageError(e));
         }
     }
 }
@@ -689,6 +745,7 @@ impl Storage {
         } else {
             Usage {
                 tiles: 2400000,
+                climate: 900000,
                 saved: 140000,
             }
         });
@@ -709,7 +766,7 @@ mod tests {
         dir
     }
     #[test]
-    fn mockup_is_inert_and_clear_can_be_cancelled() {
+    fn empty_cache_is_inert_and_clear_can_be_cancelled() {
         let ctx = Context::default();
         fonts(&ctx);
         let mut app = Explorer {
@@ -720,6 +777,7 @@ mod tests {
         app.state.atlas.tab = atlas::SettingsTab::Storage;
         app.state.storage.usage = Some(Usage {
             tiles: 4096,
+            climate: 0,
             saved: 512,
         });
         let mut time = 0.;
@@ -790,10 +848,10 @@ mod tests {
         fs::write(osm.join("12-2251-1124.png"), b"tile").unwrap();
         fs::write(osm.join("other.png"), b"keep").unwrap();
         fs::write(root.join("saved.json"), b"[]").unwrap();
-        let u = scan(&root, false).unwrap();
+        let u = scan(&root, None).unwrap();
         assert_eq!((u.tiles, u.saved), (4, 2));
-        scan(&root, true).unwrap();
-        assert_eq!(scan(&root, false).unwrap().tiles, 0);
+        scan(&root, Some(Cache::Map)).unwrap();
+        assert_eq!(scan(&root, None).unwrap().tiles, 0);
         assert_eq!(fs::read(osm.join("other.png")).unwrap(), b"keep");
         assert_eq!(fs::read(root.join("saved.json")).unwrap(), b"[]");
         fs::remove_dir_all(root).unwrap();

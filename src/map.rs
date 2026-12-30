@@ -30,7 +30,7 @@ impl Options {
         if self.language > 2 {
             self.language = 0;
         }
-        if !(50..=200).contains(&self.sensitivity) || self.sensitivity % 10 != 0 {
+        if !(50..=200).contains(&self.sensitivity) || !self.sensitivity.is_multiple_of(10) {
             self.sensitivity = 100;
         }
         if !self.remember
@@ -76,11 +76,15 @@ fn project(lat: f64, lon: f64) -> Pos2 {
         ((NORTH - y) / (SPAN * 0.625)) as f32,
     )
 }
-#[cfg(test)]
 pub fn city_uv(i: usize) -> Pos2 {
-    location_uv(Location::City(i))
+    static PROJECTED: std::sync::LazyLock<[Pos2; CITIES.len()]> =
+        std::sync::LazyLock::new(|| CITIES.map(|(_, lat, lon)| project(lat, lon)));
+    PROJECTED[i]
 }
 pub fn location_uv(index: Location) -> Pos2 {
+    if let Location::City(i) = index {
+        return city_uv(i);
+    }
     let (_, lat, lon) = index.info();
     project(lat, lon)
 }
@@ -463,6 +467,13 @@ pub fn preview(ui: &mut Ui, c: &Canvas, view: Rect, options: Options, slot: &mut
         cam.transition_from(&ctx, from, false);
     }
     let zoom = cam.scale() / initial.scale();
+    if zoom > 1.03
+        || cam
+            .glide
+            .is_some_and(|g| g.to.width() < initial.uv.width() / 1.03)
+    {
+        c.art.request_preview_detail();
+    }
     let tiles = c.art.tiles_for(options.borders);
     let ready = ctx.animate_bool_with_time(
         Id::new("preview-detail-ready"),
@@ -563,16 +574,35 @@ impl Camera {
 }
 
 fn backdrop(p: &Painter, art: &Art, camera: Camera, view: Rect) {
-    let Some(tiles) = art.tiles().filter(|_| camera.scale() >= 1.55) else {
+    let tiles = art.tiles_for(locale::prefs().map.borders);
+    let zoom = camera.scale();
+    let ready = p.ctx().animate_bool_with_time(
+        Id::new((
+            "map-detail-ready",
+            art.theme_id,
+            locale::prefs().map.borders,
+        )),
+        tiles.is_some(),
+        interface::duration(0.16),
+    );
+    let blend = if tiles.is_some() {
+        ready * smooth_range(zoom, 1.55, 1.85)
+    } else {
+        0.
+    };
+    if blend < 1. {
         p.image(
             art.map_layer(p.ctx(), locale::prefs().map.borders),
             view,
             raster(camera.visible()),
             Color32::WHITE,
         );
-        return;
-    };
-    draw_tiles(p, tiles, camera, view);
+    }
+    if let Some(tiles) = tiles.filter(|_| blend > 0.) {
+        let mut detail = p.clone();
+        detail.multiply_opacity(blend);
+        draw_tiles(&detail, tiles, camera, view);
+    }
 }
 
 fn draw_tiles(p: &Painter, tiles: &[TextureHandle], camera: Camera, view: Rect) {
@@ -732,6 +762,7 @@ impl State {
                 .unwrap_or(view.center());
             let mut street_painter = p.clone();
             street_painter.multiply_opacity(street_alpha);
+            self.streets.classic_glass = !self.atlas.enabled;
             self.streets.paint(
                 &street_painter,
                 uv,
@@ -774,22 +805,26 @@ impl State {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
             egui_tooltip(ui, &unproject(self.camera.at(pt)).display());
         }
-        let mut ids: Vec<_> = self.query.primary.into_iter().collect();
+        let mut ids = Vec::with_capacity(CITIES.len() + 2);
+        ids.extend(self.query.primary);
         if let Some(id) = self.query.comparison {
             ids.push(id)
         }
         for i in 0..CITIES.len() {
-            if (i < 28 || scale >= 1.55) && !ids.contains(&Location::City(i)) {
+            if (i < 28 || scale >= 1.55)
+                && self.query.primary != Some(Location::City(i))
+                && self.query.comparison != Some(Location::City(i))
+            {
                 ids.push(Location::City(i));
             }
         }
-        let mut markers: Vec<(Location, Pos2)> = vec![];
+        let mut markers: Vec<(Location, Pos2)> = Vec::with_capacity(ids.len());
         let panels_count = occupied.len();
         for id in ids {
             let pt = self.camera.point(location_uv(id));
             if occupied[..panels_count].iter().any(|b| b.contains(pt))
                 || !view.contains(pt)
-                || markers.iter().any(|(_, q)| q.distance(pt) < 16.)
+                || markers.iter().any(|(_, q)| q.distance_sq(pt) < 16. * 16.)
             {
                 continue;
             }

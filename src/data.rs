@@ -1,3 +1,5 @@
+#[path = "climate_cache.rs"]
+pub(crate) mod cache;
 use chrono::NaiveDate;
 use climate_core::{Period, analyze, period_averages, temperature_differences};
 use std::time::Duration;
@@ -222,6 +224,7 @@ pub struct Summary {
     pub count: usize,
 }
 pub struct CityData {
+    pub stale: bool,
     pub name: &'static str,
     pub stats: Option<Summary>,
     pub daily: Points,
@@ -235,9 +238,13 @@ pub struct Report {
     pub difference: Points,
 }
 
+#[cfg(test)]
 fn parse(body: &str, q: Query) -> Result<Vec<(String, Option<f64>)>, String> {
     let json: serde_json::Value =
         serde_json::from_str(body).map_err(|e| format!("Invalid NASA response: {e}"))?;
+    readings(&json, q)
+}
+fn readings(json: &serde_json::Value, q: Query) -> Result<Vec<(String, Option<f64>)>, String> {
     let values = json
         .pointer("/properties/parameter/T2M")
         .and_then(|v| v.as_object())
@@ -311,7 +318,10 @@ fn fetch(city: Location, q: Query) -> Result<String, Problem> {
         q.start.format("%Y%m%d"),
         q.end.format("%Y%m%d")
     );
-    ureq::get(&url)
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(8))
+        .build()
+        .get(&url)
         .timeout(Duration::from_secs(60))
         .call()
         .map_err(Problem::request)?
@@ -320,7 +330,8 @@ fn fetch(city: Location, q: Query) -> Result<String, Problem> {
 }
 
 fn city_data(city: Location, q: Query, body: &str) -> Result<CityData, String> {
-    let readings = parse(body, q)?;
+    let json: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    let readings = readings(&json, q)?;
     let raw: Vec<_> = readings.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     let date_label = |key: &str| format!("{}.{}.{}", &key[6..], &key[4..6], &key[..4]);
     let stats = analyze(&raw).ok().map(|s| Summary {
@@ -351,22 +362,19 @@ fn city_data(city: Location, q: Query, body: &str) -> Result<CityData, String> {
         data.sort_by_key(|p| p.0);
         Ok::<_, String>(data)
     };
-    let json: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
-    let extra = ["PRECTOTCORR", "WS2M", "ALLSKY_SFC_SW_DWN", "RH2M"].map(|name| {
-        let series = &json["properties"]["parameter"][name];
-        daily
-            .iter()
-            .map(|(d, _)| {
-                (
-                    *d,
-                    series[d.format("%Y%m%d").to_string()]
-                        .as_f64()
-                        .filter(|v| *v != -999.),
-                )
-            })
-            .collect()
-    });
+
+    // Format each date only once, even for multi-decade trend reports.
+    let series = ["PRECTOTCORR", "WS2M", "ALLSKY_SFC_SW_DWN", "RH2M"]
+        .map(|name| &json["properties"]["parameter"][name]);
+    let mut extra: [Points; 4] = std::array::from_fn(|_| Vec::with_capacity(daily.len()));
+    for &(date, _) in &daily {
+        let key = date.format("%Y%m%d").to_string();
+        for (points, values) in extra.iter_mut().zip(series) {
+            points.push((date, values[key.as_str()].as_f64().filter(|v| *v != -999.)));
+        }
+    }
     Ok(CityData {
+        stale: false,
         extra,
         name: city.info().0,
         stats,
@@ -378,12 +386,15 @@ fn city_data(city: Location, q: Query, body: &str) -> Result<CityData, String> {
 
 impl Query {
     pub fn load(self) -> Result<Report, LoadError> {
-        self.build(|loc, q| {
+        let generation = cache::generation();
+        self.assemble(|loc, q| {
+            let bundled =
+                |body: &str| city_data(loc, q, body).map_err(|_| Problem::InvalidResponse);
             // Bundled NASA POWER snapshots match these exact location-period pairs.
             if q.start.to_string() == "2025-01-01" && q.end.to_string() == "2025-12-31" {
                 match loc {
-                    Location::City(0) => return Ok(include_str!("../assets/kyiv.json").into()),
-                    Location::City(1) => return Ok(include_str!("../assets/lviv.json").into()),
+                    Location::City(0) => return bundled(include_str!("../assets/kyiv.json")),
+                    Location::City(1) => return bundled(include_str!("../assets/lviv.json")),
                     _ => {}
                 }
             }
@@ -391,23 +402,27 @@ impl Query {
                 && q.start.to_string() == "1991-01-01"
                 && q.end.to_string() == "2025-12-31"
             {
-                return Ok(include_str!("../assets/trend.json").into());
+                return bundled(include_str!("../assets/trend.json"));
             }
-            fetch(loc, q)
+            cache::load(&crate::library::dir(), generation, loc, q, || fetch(loc, q))
         })
     }
     pub(crate) fn build(
         self,
         source: impl Fn(Location, Query) -> Result<String, Problem>,
     ) -> Result<Report, LoadError> {
+        self.assemble(|loc, q| {
+            city_data(loc, q, &source(loc, q)?).map_err(|_| Problem::InvalidResponse)
+        })
+    }
+    fn assemble(
+        self,
+        source: impl Fn(Location, Query) -> Result<CityData, Problem>,
+    ) -> Result<Report, LoadError> {
         if self.start > self.end {
             return Err(LoadError(None, Problem::InvalidDates));
         }
-        let load = |i: Location| {
-            source(i, self)
-                .and_then(|body| city_data(i, self, &body).map_err(|_| Problem::InvalidResponse))
-                .map_err(|e| LoadError(Some(i), e))
-        };
+        let load = |i: Location| source(i, self).map_err(|e| LoadError(Some(i), e));
         if !self.primary.in_ukraine() || self.comparison.is_some_and(|v| !v.in_ukraine()) {
             return Err(LoadError(None, Problem::InvalidLocation));
         }

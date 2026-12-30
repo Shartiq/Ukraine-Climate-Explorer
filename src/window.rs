@@ -6,6 +6,17 @@ pub(super) const HEIGHT: f32 = 42.;
 const TITLE: &str = "Ukraine Climate Explorer  ·  Atlas";
 
 pub(super) fn viewport() -> ViewportBuilder {
+    #[cfg(windows)]
+    let icon = {
+        let (index, _) = atlas::startup_palette(None);
+        let image = brand::taskbar::bitmap(THEMES[index]);
+        IconData {
+            width: image.width(),
+            height: image.height(),
+            rgba: image.into_raw(),
+        }
+    };
+    #[cfg(not(windows))]
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/uce.png"))
         .expect("Invalid UCE icon");
     ViewportBuilder::default()

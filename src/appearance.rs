@@ -56,7 +56,10 @@ fn thumb_position(ctx: &Context, on: bool) -> f32 {
 }
 
 pub(crate) fn switch_center(size: Vec2) -> Pos2 {
-    pos2(card_rect(size, 3).right() - 206., HEADER_Y)
+    pos2(
+        card_rect(size, THEME_ORDER[THEME_ORDER.len() - 1]).right() - 206.,
+        HEADER_Y,
+    )
 }
 
 pub(super) fn gear(p: &Painter, center: Pos2, ink: Color32) {
@@ -72,13 +75,16 @@ pub(super) fn gear(p: &Painter, center: Pos2, ink: Color32) {
 }
 
 pub(crate) fn card_rect(size: Vec2, i: usize) -> Rect {
-    let gap = 22.;
-    let width = ((size.x - RAIL - 84. - gap) / 2.).min(760.);
-    let height = ((size.y - FOOT - HEAD - 80. - gap) / 2.).min(348.);
-    let left = RAIL + (size.x - RAIL - 2. * width - gap) / 2.;
+    let slot = THEME_ORDER.iter().position(|&id| id == i).unwrap();
+    let gap = 18.;
+    let total = (size.x - RAIL - 84.).min(1542.);
+    let width = (total - gap) * 0.5;
+    let height = ((size.y - HEAD - FOOT - 150.) * 0.5).clamp(252., 410.);
+    let left = RAIL + (size.x - RAIL - total) * 0.5;
+    let group = if THEMES[i].light { 0. } else { 56. };
     r(
-        left + (i % 2) as f32 * (width + gap),
-        HEAD + 26. + (i / 2) as f32 * (height + gap),
+        left + (slot % 2) as f32 * (width + gap),
+        HEAD + 56. + (slot / 2) as f32 * (height + gap) + group,
         width,
         height,
     )
@@ -120,6 +126,7 @@ fn section_icon(p: &Painter, section: SettingsTab, center: Pos2, ink: Color32) {
             p.add(Shape::ellipse_stroke(center, vec2(3., 7.), stroke));
             p.line_segment([at(-7., 0.), at(7., 0.)], stroke);
         }
+        SettingsTab::Feedback => about::feedback::Topic::Review.icon(p, center, ink),
         SettingsTab::About => {
             p.circle_stroke(center, 7.4, stroke);
             p.circle_filled(at(0., -3.3), 1., ink);
@@ -195,7 +202,7 @@ fn preview(p: &Painter, b: Rect, map: TextureId, t: Tone) {
     p.rect_filled(left, 0, t.paper);
     p.rect_filled(side, 0, t.surface);
     p.vline(split, b.y_range(), (1., t.grid));
-    let width = (left.width() - 12.).min((b.height() - 12.) * 2.);
+    let width = (left.width() - 12.).min((left.height() - 12.) * 2.);
     let geo = Rect::from_center_size(left.center(), vec2(width, width * 0.5));
     p.image(map, geo, r(0., 0., 1., 1.), Color32::WHITE);
     let merc = |v: f64| v.to_radians().tan().asinh().to_degrees();
@@ -215,14 +222,20 @@ fn preview(p: &Painter, b: Rect, map: TextureId, t: Tone) {
             4 => 13., // Keep Dnipro below its marker, clear of Kharkiv.
             _ => -13.,
         };
-        center(p, pt + vec2(0., label_y), name, 11.5, t.ink);
+        center(
+            p,
+            pt + vec2(if i == 4 { 12. } else { 0. }, label_y),
+            name,
+            11.5,
+            t.ink,
+        );
     }
-    let x = split + 22.;
-    let y = b.top() + 23.;
+    let x = side.left() + 20.;
+    let y = side.top() + 22.;
     text(p, x, y, locale::city(0), 18., t.ink);
-    text(p, x, y + 28., "Mean temperature", 12., t.mute);
+    text(p, x, y + 27., "Mean temperature", 12., t.mute);
     text(p, x, y + 57., units::current().format(0, 9.3), 28., t.ink);
-    let chart = Rect::from_min_max(pos2(x, y + 83.), side.right_bottom() - vec2(22., 21.));
+    let chart = Rect::from_min_max(pos2(x, y + 83.), side.right_bottom() - vec2(20., 20.));
     for i in 0..=3 {
         p.hline(
             chart.x_range(),
@@ -256,27 +269,34 @@ impl State {
         let t = tone();
         let mut fx = Motion::new(self, p);
         let first = card_rect(size, 0);
-        let last = card_rect(size, 3);
+        let last = card_rect(size, THEME_ORDER[THEME_ORDER.len() - 1]);
         let x = first.left();
         let right = last.right();
         fx.header(self);
         text(p, x, 49., "Settings", 30., t.ink);
         let mut tab_x = x;
-        for (section, label) in [
+        let tabs = [
             (SettingsTab::Appearance, "Appearance"),
             (SettingsTab::Language, "Language & Region"),
             (SettingsTab::Units, "Units"),
             (SettingsTab::Map, "Map"),
             (SettingsTab::Interface, "Interface"),
             (SettingsTab::Storage, "Data & Storage"),
+            (SettingsTab::Feedback, "Feedback"),
             (SettingsTab::About, "About"),
-        ] {
+        ]
+        .map(|(section, label)| {
             let w = p
                 .layout_no_wrap(tr(label).to_owned(), font(14.), t.ink)
                 .size()
                 .x
                 .ceil()
                 + 25.;
+            (section, label, w)
+        });
+        let gap = ((right - x - tabs.iter().map(|t| t.2).sum::<f32>()) / (tabs.len() - 1) as f32)
+            .clamp(10., 36.);
+        for (section, label, w) in tabs {
             let active = self.atlas.tab == section;
             if tab_with_icon(
                 ui,
@@ -298,7 +318,7 @@ impl State {
                     t.tab,
                 );
             }
-            tab_x += w + 36.;
+            tab_x += w + gap;
         }
         if self.atlas.tab != SettingsTab::Appearance {
             fx.finish();
@@ -308,6 +328,10 @@ impl State {
             return;
         }
         let footer_y = (size.y - FOOT - 51.).min(850.);
+        if self.atlas.tab == SettingsTab::Feedback {
+            self.feedback_page(ui, c, x, right);
+            return;
+        }
         if self.atlas.tab == SettingsTab::About {
             self.about_page(ui, c, x, right, footer_y);
             return;
@@ -335,7 +359,8 @@ impl State {
             "Cycle themes   F6",
             Kind::Normal,
         ) {
-            self.atlas.next = Some((self.atlas.reveal.target() + 1) % THEMES.len());
+            self.atlas.next = Some(next_theme(self.atlas.reveal.target()));
+            self.atlas.follow_card = self.atlas.next;
             ui.ctx().request_repaint();
         }
         let toggle = r(right - 425., HEADER_Y - 18., 240., 36.);
@@ -355,74 +380,123 @@ impl State {
             14.,
             t.ink,
         );
-        hover_hint(ui, &res, "Glacier in light mode, Black Sea in dark mode");
-        for (i, theme) in THEMES.iter().copied().enumerate() {
-            fx.panel(20. + i as f32 * 34., vec2(0., 6.));
-            let rect = card_rect(size, i);
-            let response = hit(ui, rect);
-            if pressed_inside(&response) {
-                preview_system = false;
-            }
-            let selected = palette() == i;
-            let hover = ui.ctx().animate_bool_with_time(
-                response.id.with("palette hover"),
-                response.hovered() || response.has_focus(),
-                crate::interface::duration(0.18),
-            );
-            let press = ui.ctx().animate_bool_with_time(
-                response.id.with("palette press"),
-                response.is_pointer_button_down_on(),
-                crate::interface::duration(0.12),
-            );
-            let b = rect
-                .translate(vec2(0., interface::travel(-hover * 2.)))
-                .shrink(interface::travel(press * 1.6));
-            let color = if selected {
-                t.tab
-            } else {
-                t.edge.lerp_to_gamma(t.tab, hover * 0.72)
-            };
-            let fill = t
-                .paper
-                .lerp_to_gamma(t.tab, if selected { 0.10 } else { 0.045 * hover });
-            p.rect_filled(b, 11, fill);
-            let view = Rect::from_min_max(b.min + vec2(7., 7.), b.max - vec2(7., 56.));
-            preview(p, view, c.art.mini(ui.ctx(), i), theme);
-            p.rect_stroke(
-                b,
-                11,
-                (if selected { 2. } else { 1. }, color),
-                StrokeKind::Inside,
-            );
-            let y = b.bottom() - 28.;
-            let mark = pos2(b.left() + 28., y);
-            if selected {
-                p.circle_filled(mark, 10., t.tab);
-                p.add(Shape::line(
-                    vec![
-                        mark + vec2(-4., 0.),
-                        mark + vec2(-1., 3.),
-                        mark + vec2(4.5, -3.),
-                    ],
-                    (1.9, t.paper),
-                ));
-            } else {
-                p.circle_stroke(mark, 9., (1.5, color));
-            }
-            text(p, b.left() + 49., y, theme.name, 16., t.ink);
-            end(
-                p,
-                b.right() - 21.,
-                y,
-                if theme.light { "Light" } else { "Dark" },
-                13.,
-                t.mute,
-            );
-            if response.clicked() {
-                self.atlas.next = Some(i);
-                ui.ctx().request_repaint();
+        hover_hint(ui, &res, "Glacier in light mode, Noir in dark mode");
+        fx.finish();
+        let viewport = r(
+            x - 3.,
+            HEAD + 1.,
+            right - x + 24.,
+            size.y - FOOT - HEAD - 9.,
+        );
+        let mut list = ui.new_child(UiBuilder::new().max_rect(viewport));
+        list.set_clip_rect(viewport.intersect(ui.clip_rect()));
+        list.spacing_mut().scroll.floating = false;
+        list.spacing_mut().scroll.bar_width = 6.;
+        list.visuals_mut().widgets.inactive.bg_fill = t.edge;
+        list.visuals_mut().widgets.inactive.fg_stroke.color = t.mute;
+        // At the lower stop align the dark heading with the light heading.
+        let dark_top = card_rect(size, NOIR).top() - first.top();
+        let content = (last.bottom() + 22. - viewport.top())
+            .max((dark_top + viewport.height()).min(last.bottom() + 82. - viewport.top()));
+        let limit = (content - viewport.height()).max(0.);
+        let mut offset = self.atlas.theme_scroll.min(limit);
+        if let Some(index) = self.atlas.follow_card.take() {
+            let target = card_rect(size, index).translate(vec2(0., -offset));
+            if !viewport.contains_rect(target) {
+                offset = if THEMES[index].light { 0. } else { limit };
             }
         }
+        let scroll = ScrollArea::vertical()
+            .id_salt("theme-list")
+            .auto_shrink([false, false])
+            .vertical_scroll_offset(offset)
+            .show_viewport(&mut list, |ui, visible| {
+                ui.set_min_height(content);
+                let offset = visible.top();
+                let painter = ui.painter().with_clip_rect(viewport);
+                let p = &painter;
+                for (slot, i) in THEME_ORDER.into_iter().enumerate() {
+                    let theme = THEMES[i];
+                    fx.panel(20. + slot as f32 * 34., vec2(0., 6.));
+                    let rect = card_rect(size, i).translate(vec2(0., -offset));
+                    if slot == 0 || i == NOIR {
+                        let label = if theme.light {
+                            "Light themes"
+                        } else {
+                            "Dark themes"
+                        };
+                        let cy = rect.top() - 28.;
+                        text(p, x, cy, label, 17., t.ink);
+                        let label_width = p
+                            .layout_no_wrap(tr(label).into(), font(17.), t.ink)
+                            .size()
+                            .x;
+                        p.hline(x + label_width + 18. ..=right, cy, (1., t.grid));
+                    }
+                    let response = hit(ui, rect);
+                    if pressed_inside(&response) {
+                        preview_system = false;
+                    }
+                    let selected = palette() == i;
+                    let hover = ui.ctx().animate_bool_with_time(
+                        response.id.with("palette hover"),
+                        response.hovered() || response.has_focus(),
+                        crate::interface::duration(0.18),
+                    );
+                    let press = ui.ctx().animate_bool_with_time(
+                        response.id.with("palette press"),
+                        response.is_pointer_button_down_on(),
+                        crate::interface::duration(0.12),
+                    );
+                    let b = rect
+                        .translate(vec2(0., interface::travel(-hover * 2.)))
+                        .shrink(interface::travel(press * 1.6));
+                    let color = if selected {
+                        theme.tab
+                    } else {
+                        theme.edge.lerp_to_gamma(theme.tab, hover * 0.72)
+                    };
+                    p.rect_filled(b, 11, theme.paper);
+                    let view = Rect::from_min_max(b.min + vec2(7., 7.), b.max - vec2(7., 56.));
+                    preview(p, view, c.art.mini(ui.ctx(), i), theme);
+                    p.rect_stroke(
+                        b,
+                        11,
+                        (if selected { 2. } else { 1. }, color),
+                        StrokeKind::Inside,
+                    );
+                    let y = b.bottom() - 28.;
+                    let mark = pos2(b.left() + 28., y);
+                    if selected {
+                        p.circle_filled(mark, 10., theme.tab);
+                        p.add(Shape::line(
+                            vec![
+                                mark + vec2(-4., 0.),
+                                mark + vec2(-1., 3.),
+                                mark + vec2(4.5, -3.),
+                            ],
+                            (1.9, theme.paper),
+                        ));
+                    } else {
+                        p.circle_stroke(mark, 9., (1.5, color.lerp_to_gamma(theme.mute, 0.35)));
+                    }
+                    text(p, b.left() + 49., y, theme.name, 16., theme.ink);
+                    end(
+                        p,
+                        b.right() - 21.,
+                        y,
+                        if theme.light { "Light" } else { "Dark" },
+                        13.,
+                        theme.mute,
+                    );
+                    if response.clicked() {
+                        self.atlas.next = Some(i);
+                        ui.ctx().request_repaint();
+                    }
+                }
+                fx.finish();
+            });
+        self.atlas.theme_scroll = scroll.state.offset.y;
         let switch = ThemeSwitch {
             track,
             highlight,
@@ -486,7 +560,7 @@ impl State {
         {
             let y = 205. + i as f32 * (106. + interface::density() * 6.);
             fx.item(i as f32 * 35.);
-            choice_row(ui, p, x, y, width, label, choices, current);
+            choice_row(ui, p, pos2(x, y), width, label, choices, current);
         }
         value.sunday = week == 1;
         fx.panel(60., vec2(6., 0.));
@@ -567,8 +641,7 @@ fn preview_row(
 fn choice_row(
     ui: &mut Ui,
     p: &Painter,
-    x: f32,
-    y: f32,
+    Pos2 { x, y }: Pos2,
     width: f32,
     label: &str,
     choices: &[&str],
@@ -672,8 +745,7 @@ impl State {
         choice_row(
             ui,
             p,
-            x,
-            205.,
+            pos2(x, 205.),
             width,
             "Presets",
             &["Metric", "Imperial", "Custom"],
@@ -701,8 +773,7 @@ impl State {
             choice_row(
                 ui,
                 p,
-                x,
-                311. + i as f32 * (106. + interface::density() * 6.),
+                pos2(x, 311. + i as f32 * (106. + interface::density() * 6.)),
                 width,
                 label,
                 choices,
@@ -874,8 +945,7 @@ impl State {
         choice_row(
             ui,
             p,
-            x,
-            368.,
+            pos2(x, 368.),
             width,
             "Label language",
             &["Automatic", "English", "Українська"],
@@ -949,8 +1019,7 @@ impl State {
         choice_row(
             ui,
             p,
-            x,
-            top,
+            pos2(x, top),
             width,
             "Interface scale",
             &["90%", "100%", "110%", "125%", "150%"],
@@ -963,8 +1032,7 @@ impl State {
         choice_row(
             ui,
             p,
-            x,
-            top + step,
+            pos2(x, top + step),
             width,
             "Interface font",
             choices,
@@ -1009,8 +1077,7 @@ impl State {
         choice_row(
             ui,
             p,
-            x,
-            end_y - 76.,
+            pos2(x, end_y - 76.),
             width,
             "Information density",
             &["Compact", "Standard", "Comfortable"],

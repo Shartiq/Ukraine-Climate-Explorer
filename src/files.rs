@@ -21,6 +21,7 @@ mod native {
         Csv,
         SaveBackup,
         OpenBackup,
+        Screenshot,
     }
 
     impl Picker {
@@ -30,6 +31,7 @@ mod native {
                 Self::Csv => "Export CSV",
                 Self::SaveBackup => "Create backup",
                 Self::OpenBackup => "Restore backup",
+                Self::Screenshot => "Choose screenshot",
             })
         }
         fn saving(self) -> bool {
@@ -51,13 +53,14 @@ mod native {
                     | FOS_PATHMUSTEXIST;
                 flags |= match self {
                     Self::Folder => FOS_PICKFOLDERS,
-                    Self::OpenBackup => FOS_FILEMUSTEXIST,
+                    Self::OpenBackup | Self::Screenshot => FOS_FILEMUSTEXIST,
                     Self::Csv | Self::SaveBackup => FOS_OVERWRITEPROMPT | FOS_STRICTFILETYPES,
                 };
                 dialog.SetOptions(flags)?;
                 dialog.SetTitle(&HSTRING::from(self.title()))?;
                 if !matches!(self, Self::Folder) {
                     let (label, pattern, ext) = match self {
+                        Self::Screenshot => (w!("PNG (*.png)"), w!("*.png"), w!("png")),
                         Self::Csv => (w!("CSV (*.csv)"), w!("*.csv"), w!("csv")),
                         _ => (
                             w!("UCE Atlas (*.ucebackup)"),
@@ -144,6 +147,38 @@ mod native {
         }
     }
 
+    pub fn screenshot_dialog(frame: &eframe::Frame) -> Result<Option<PathBuf>, String> {
+        Picker::Screenshot.show(frame, None, "")
+    }
+    pub fn folder_dialog(frame: &eframe::Frame, dir: &Path) -> Result<Option<PathBuf>, String> {
+        Picker::Folder.show(frame, Some(dir), "")
+    }
+    pub fn choose_csv(
+        frame: &eframe::Frame,
+        name: &str,
+        dir: &Path,
+    ) -> Result<Option<PathBuf>, String> {
+        let initial = match std::fs::create_dir_all(dir) {
+            Ok(()) => Some(dir),
+            Err(e) => {
+                crate::failure::log("CSV folder", e.kind());
+                None
+            }
+        };
+        Picker::Csv.show(frame, initial, name)
+    }
+    pub fn backup_dialog(frame: &eframe::Frame, open: bool) -> Result<Option<PathBuf>, String> {
+        if open {
+            Picker::OpenBackup.show(frame, None, "")
+        } else {
+            let name = format!(
+                "UCE-{}.ucebackup",
+                chrono::Local::now().format("%Y-%m-%d-%H%M%S")
+            );
+            Picker::SaveBackup.show(frame, None, &name)
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -154,6 +189,7 @@ mod native {
                 Picker::Folder,
                 Picker::Csv,
                 Picker::SaveBackup,
+                Picker::Screenshot,
                 Picker::OpenBackup,
             ] {
                 let dialog = kind.create(None, "sample").unwrap();
@@ -166,7 +202,7 @@ mod native {
                 if kind.saving() {
                     assert!(flags.contains(FOS_OVERWRITEPROMPT | FOS_STRICTFILETYPES));
                 }
-                if matches!(kind, Picker::OpenBackup) {
+                if matches!(kind, Picker::OpenBackup | Picker::Screenshot) {
                     assert!(flags.contains(FOS_FILEMUSTEXIST));
                 }
             }
@@ -206,6 +242,7 @@ mod native {
                 (Picker::Folder, Some(root.join("missing")), ""),
                 (Picker::Csv, Some(root.clone()), "Київ.csv"),
                 (Picker::SaveBackup, None, "test.ucebackup"),
+                (Picker::Screenshot, None, ""),
                 (Picker::OpenBackup, None, ""),
             ] {
                 println!("Preparing {}", kind.title());
@@ -235,38 +272,9 @@ mod native {
             std::fs::remove_dir(root).unwrap();
         }
     }
-
-    pub fn folder_dialog(frame: &eframe::Frame, dir: &Path) -> Result<Option<PathBuf>, String> {
-        Picker::Folder.show(frame, Some(dir), "")
-    }
-    pub fn choose_csv(
-        frame: &eframe::Frame,
-        name: &str,
-        dir: &Path,
-    ) -> Result<Option<PathBuf>, String> {
-        let initial = match std::fs::create_dir_all(dir) {
-            Ok(()) => Some(dir),
-            Err(e) => {
-                crate::failure::log("CSV folder", e.kind());
-                None
-            }
-        };
-        Picker::Csv.show(frame, initial, name)
-    }
-    pub fn backup_dialog(frame: &eframe::Frame, open: bool) -> Result<Option<PathBuf>, String> {
-        if open {
-            Picker::OpenBackup.show(frame, None, "")
-        } else {
-            let name = format!(
-                "UCE-{}.ucebackup",
-                chrono::Local::now().format("%Y-%m-%d-%H%M%S")
-            );
-            Picker::SaveBackup.show(frame, None, &name)
-        }
-    }
 }
 #[cfg(windows)]
-pub use native::{backup_dialog, choose_csv, folder_dialog};
+pub use native::{backup_dialog, choose_csv, folder_dialog, screenshot_dialog};
 
 #[cfg(windows)]
 pub fn open_folder(folder: &Path) -> bool {

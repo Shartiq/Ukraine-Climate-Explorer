@@ -82,7 +82,9 @@ A library of your studies and places, with chart previews, search, filters and s
 
 ## Quick start
 
-**Atlas preview builds** are available from [GitHub Actions](https://github.com/Shartiq/Ukraine-Climate-Explorer/actions/workflows/windows.yml). Open a successful run for the Atlas branch and download the `UCE-Atlas-Windows-x64` artifact for the installer and its SHA-256 checksum. Artifacts expire after 14 days. The screenshots above show the earlier release.
+**Atlas 0.1.1 for Windows 10 and 11 x64.** On the [releases page](https://github.com/Shartiq/Ukraine-Climate-Explorer/releases), select `v0.1.1` and download `UCE-Atlas-0.1.1-Windows-x64-Setup.exe`. Close Atlas before updating. Atlas keeps its settings and library separate from the original Ukraine Climate Explorer app.
+
+[Changes in 0.1.1](CHANGELOG.md) · [Windows preview builds](https://github.com/Shartiq/Ukraine-Climate-Explorer/actions/workflows/windows.yml). The screenshots above show the earlier version.
 
 ### Build from source
 
@@ -106,8 +108,8 @@ The result is `target\release\UCE-Atlas.exe`. Maps, fonts and icons are embedded
 
 1. Click a point on the map, or press <kbd>Ctrl</kbd>+<kbd>F</kbd> and type an address, for example `Львів, площа Ринок, 1`.
 2. Right-click another point if you want a comparison.
-3. Choose a period and press **Load Data**.
-4. Press **Show charts** to continue in Analyze.
+3. Choose a period and press **Load data**.
+4. Select **Compare locations** to open the charts.
 
 ## Controls
 
@@ -180,8 +182,10 @@ For a custom point, `City` holds the address, or the coordinates if no address w
 | Feature | Internet | What leaves your computer |
 |---|---|---|
 | Overview map and the list of 50 cities | Not needed | Nothing |
-| Saved studies and places | To reload climate data | Stored locally in `%LOCALAPPDATA%\Ukraine Climate Explorer` |
-| Climate data | Needed | Coordinates and dates, to NASA POWER |
+| Saved studies and places | To reload climate data | Stored locally in `%LOCALAPPDATA%\UCE Atlas` |
+| Climate data | For new data and refreshes | Coordinates and dates, to NASA POWER |
+| Update checks | When enabled or requested | Atlas version and release request to GitHub |
+| Feedback | To open GitHub | Draft title and short descriptions go in the URL. Publication requires confirmation on GitHub. |
 | Address search and lookup | Needed | Search text or coordinates, to [Photon](https://github.com/komoot/photon) |
 | Street map | Needed for new areas | Requests for the visible tiles, to OpenStreetMap |
 

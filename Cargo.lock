@@ -289,7 +289,7 @@ dependencies = [
 
 [[package]]
 name = "climate-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "eframe",
@@ -299,6 +299,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+ "url",
  "windows",
  "windows-sys 0.61.2",
 ]

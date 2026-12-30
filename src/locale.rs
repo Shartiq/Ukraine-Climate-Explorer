@@ -57,6 +57,15 @@ fn read_prefs(dir: &std::path::Path) -> Preferences {
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Preferences>(&bytes).ok())
         .map(|mut p| {
+            if p.language >= 3 {
+                p.language = 0;
+            }
+            if p.date >= 4 {
+                p.date = 0;
+            }
+            if p.decimal >= 3 {
+                p.decimal = 0;
+            }
             p.map.validate();
             p.interface.validate();
             if !p.units.valid() {
@@ -73,7 +82,6 @@ fn read_prefs(dir: &std::path::Path) -> Preferences {
             }
             p
         })
-        .filter(|p| p.language < 3 && p.date < 4 && p.decimal < 3)
         .unwrap_or_default()
 }
 pub fn save(p: Preferences) -> std::io::Result<()> {
@@ -283,10 +291,30 @@ mod tests {
         assert_eq!(read_prefs(&dir), migrated);
         std::fs::write(&file, r#"{"custom_units":{"wind":99}}"#).unwrap();
         assert_eq!(read_prefs(&dir).custom_units, None);
-        for invalid in ["{", "{\"language\":9,\"date\":1}"] {
-            std::fs::write(&file, invalid).unwrap();
-            assert_eq!(read_prefs(&dir), Preferences::default());
-        }
+        std::fs::write(&file, "{").unwrap();
+        assert_eq!(read_prefs(&dir), Preferences::default());
+        std::fs::write(
+            &file,
+            r#"{"language":9,"date":1,"decimal":8,"sunday":true}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_prefs(&dir),
+            Preferences {
+                date: 1,
+                sunday: true,
+                ..Default::default()
+            }
+        );
+        std::fs::write(&file, r#"{"language":2,"date":4,"decimal":1}"#).unwrap();
+        assert_eq!(
+            read_prefs(&dir),
+            Preferences {
+                language: 2,
+                decimal: 1,
+                ..Default::default()
+            }
+        );
         std::fs::remove_file(file).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }

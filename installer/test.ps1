@@ -1,6 +1,6 @@
 ﻿# Run after build.ps1. The test installer has a separate AppId and shortcut names.
 [CmdletBinding()]
-param()
+param([string]$PreviousExe)
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
@@ -19,18 +19,26 @@ try {
         if(Test-Path -LiteralPath $path){throw "Test path already exists: $path"}
     }
     New-Item -ItemType Directory $work -Force|Out-Null
-    $kits=Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10\bin'
-    $rc=Get-ChildItem "$kits\*\x64\rc.exe"|Sort-Object FullName|Select-Object -Last 1
-    & $rc.FullName /nologo '/dUCE_VERSION=0,0,9,0' '/dUCE_STRING_VERSION="0.0.9"' /fo target/installer-test/old.res assets/uce.rc
-    if($LASTEXITCODE){throw 'RC failed'}
-    'fn main() {}'|Set-Content target/installer-test/old.rs -Encoding ascii
-    rustc target/installer-test/old.rs -C link-arg=target/installer-test/old.res -o target/installer-test/previous.exe
-    if($LASTEXITCODE){throw 'Fixture build failed'}
+    $previousVersion='0.1.0'
+    if ($PreviousExe) {
+        $previous=Get-Item -LiteralPath $PreviousExe
+        if ($previous.VersionInfo.ProductVersion -ne $previousVersion -or $previous.VersionInfo.OriginalFilename -ne 'UCE-Atlas.exe') {throw 'Expected the previous Atlas 0.1.0 executable'}
+        Copy-Item -LiteralPath $previous.FullName -Destination (Join-Path $work 'previous.exe') -Force
+    } else {
+        # CI can exercise the same version transition without downloading a release.
+        $kits=Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10\bin'
+        $rc=Get-ChildItem "$kits\*\x64\rc.exe"|Sort-Object FullName|Select-Object -Last 1
+        & $rc.FullName /nologo '/dUCE_VERSION=0,1,0,0' '/dUCE_STRING_VERSION="0.1.0"' /fo target/installer-test/old.res assets/uce.rc
+        if($LASTEXITCODE){throw 'RC failed'}
+        'fn main() {}'|Set-Content target/installer-test/old.rs -Encoding ascii
+        rustc target/installer-test/old.rs -C link-arg=target/installer-test/old.res -o target/installer-test/previous.exe
+        if($LASTEXITCODE){throw 'Fixture build failed'}
+    }
     & $compiler /Q /DSmoke /DPrevious installer/uce.iss
     if($LASTEXITCODE){throw 'Old setup build failed'}
     & $compiler /Q /DSmoke installer/uce.iss
     if($LASTEXITCODE){throw 'Setup build failed'}
-    $old=Join-Path $work 'smoke-0.0.9.exe'
+    $old=Join-Path $work "smoke-$previousVersion.exe"
     $new=Join-Path $work "smoke-$version.exe"
     function Invoke-UceSmokeProcess([string]$file,[string]$step,[string]$options,[int]$expected=0) {
         $arguments="/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=""$work\$step.log"" $options"
@@ -49,7 +57,8 @@ try {
     }
     try {
         Invoke-UceSmokeProcess $old 'install' "/LANG=uk /TASKS=desktopicon /DIR=""$dest"""
-        Assert-UceTestInstall '0.0.9'
+        Assert-UceTestInstall $previousVersion
+        if ($PreviousExe -and (Get-FileHash $exe).Hash -ne (Get-FileHash $previous.FullName).Hash) {throw 'Previous binary mismatch'}
         $marker=Join-Path $dest 'keep-test.txt'
         'keep'|Set-Content -LiteralPath $marker
         Invoke-UceSmokeProcess $new 'upgrade' '/LANG=en'

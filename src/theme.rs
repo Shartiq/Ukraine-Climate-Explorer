@@ -215,51 +215,207 @@ const ATLAS: [[&[u8]; 7]; 4] = [
         include_bytes!("../assets/atlas3q3.png"),
     ],
 ];
-fn decode_image(bytes: &[u8]) -> ColorImage {
-    let im = image::load_from_memory(bytes).unwrap().into_rgba8();
-    ColorImage::from_rgba_unmultiplied([im.width() as _, im.height() as _], &im)
+// Shared geography. Apply the palette once during decoding, including HD tiles.
+#[derive(Clone, Copy)]
+struct Layer {
+    bytes: &'static [u8],
+    theme: usize,
+    graphic: bool,
+}
+
+impl Layer {
+    fn new(theme: usize, borders: bool, index: usize) -> Self {
+        let source = match theme {
+            SUNRISE | BLOSSOM => 1,
+            BOREALIS | NOIR => 2,
+            _ => theme,
+        };
+        let bytes = if borders {
+            ATLAS[source][index]
+        } else {
+            BASE[source][index]
+        };
+        Self {
+            bytes,
+            theme,
+            graphic: borders && matches!(index, 1 | 2),
+        }
+    }
+    fn decode(self) -> ColorImage {
+        let decoded = image::load_from_memory(self.bytes).unwrap();
+        // Opaque maps need neither an intermediate RGBA buffer nor alpha conversion.
+        if let image::DynamicImage::ImageRgb8(ref rgb) = decoded {
+            let size = [rgb.width() as usize, rgb.height() as usize];
+            if !self.graphic && self.theme == NOIR {
+                let pixels = rgb
+                    .pixels()
+                    .map(|p| {
+                        let [r, g, b] = p.0;
+                        let gray = g.saturating_sub(10);
+                        let water = b.saturating_sub(g).saturating_sub(r / 2);
+                        Color32::from_rgb(
+                            gray.saturating_sub(water / 2),
+                            gray,
+                            gray.saturating_add(5).saturating_add(water),
+                        )
+                    })
+                    .collect();
+                return ColorImage { size, pixels };
+            }
+            if !matches!(self.theme, NOIR | BOREALIS | SUNRISE | BLOSSOM) {
+                return ColorImage::from_rgb(size, rgb);
+            }
+        }
+        let mut img = decoded.into_rgba8();
+        match self.theme {
+            BLOSSOM => {
+                for p in img.pixels_mut() {
+                    let [r, g, b, _] = p.0;
+                    let rgb = if self.graphic {
+                        let fill = Color32::from_rgb(
+                            g.saturating_add(21),
+                            r.saturating_add(3),
+                            b.saturating_add(7),
+                        );
+                        let c = fill.lerp_to_gamma(
+                            THEMES[BLOSSOM].a,
+                            (r.saturating_sub(g) as f32 / 96.).min(1.),
+                        );
+                        [c.r(), c.g(), c.b()]
+                    } else {
+                        let water = g.saturating_sub(r);
+                        let shade = 255 - r;
+                        [
+                            r.saturating_add(6),
+                            g.saturating_sub(22).saturating_add(shade / 6),
+                            b.saturating_add(9).saturating_add(water / 2),
+                        ]
+                    };
+                    p.0[..3].copy_from_slice(&rgb);
+                }
+            }
+            NOIR => {
+                for p in img.pixels_mut() {
+                    let [r, g, b, _] = p.0;
+                    let gray = g.saturating_sub(10);
+                    let water = b.saturating_sub(g).saturating_sub(r / 2);
+                    let mut rgb = [
+                        gray.saturating_sub(water / 2),
+                        gray,
+                        gray.saturating_add(5).saturating_add(water),
+                    ];
+                    if self.graphic {
+                        let level = g.saturating_sub(13);
+                        let fill = Color32::from_rgb(level, level, level.saturating_add(5));
+                        let c = fill.lerp_to_gamma(
+                            THEMES[NOIR].a,
+                            (r.saturating_sub(b) as f32 / 171.).min(1.),
+                        );
+                        rgb = [c.r(), c.g(), c.b()];
+                    }
+                    p.0[..3].copy_from_slice(&rgb);
+                }
+            }
+            SUNRISE => {
+                for p in img.pixels_mut() {
+                    let [r, g, b, _] = p.0;
+                    let rgb: [u8; 3] = if self.graphic {
+                        // Separate the orange route from the green region silhouettes.
+                        let weight = (r.saturating_sub(g) as f32 / 96.).min(1.);
+                        let fill = Color32::from_rgb(
+                            g.saturating_add(18),
+                            r.saturating_add(31),
+                            b.saturating_sub(16),
+                        );
+                        let c = fill.lerp_to_gamma(THEMES[SUNRISE].a, weight);
+                        [c.r(), c.g(), c.b()]
+                    } else {
+                        let water = g.saturating_sub(r);
+                        [
+                            r.saturating_add(5),
+                            g.saturating_add(2).saturating_sub(water / 4),
+                            b.saturating_sub(8).saturating_add(water),
+                        ]
+                    };
+                    p.0[..3].copy_from_slice(&rgb);
+                }
+            }
+            BOREALIS => {
+                for p in img.pixels_mut() {
+                    let [r, g, b, _] = p.0;
+                    let mut rgb = [
+                        r.saturating_sub(2),
+                        g.saturating_add(7),
+                        ((b as u16 * 3 + g as u16) / 5) as u8,
+                    ];
+                    if self.graphic {
+                        let weight = (r.saturating_sub(35) as f32 / 210.).min(1.)
+                            * (r.saturating_sub(b) as f32 / 30.).min(1.);
+                        rgb[2] = rgb[2].saturating_add(1);
+                        let fill = Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+                            .lerp_to_gamma(THEMES[BOREALIS].a, weight);
+                        rgb = [fill.r(), fill.g(), fill.b()];
+                    }
+                    p.0[..3].copy_from_slice(&rgb);
+                }
+            }
+            _ => {}
+        }
+        ColorImage::from_rgba_unmultiplied([img.width() as _, img.height() as _], &img)
+    }
 }
 
 // Start one decoder with the app. Creating the first OS thread on a theme
 // click can stall the render loop even when the actual decode is asynchronous.
-type DecodeRequest = (&'static [u8], std::sync::mpsc::Sender<ColorImage>);
+type DecodeRequest = (
+    Layer,
+    std::sync::Weak<()>,
+    std::sync::mpsc::Sender<ColorImage>,
+);
 fn image_decoder() -> std::sync::mpsc::Sender<DecodeRequest> {
     let (tx, rx) = std::sync::mpsc::channel::<DecodeRequest>();
     std::thread::spawn(move || {
-        for (bytes, reply) in rx {
-            let _ = reply.send(decode_image(bytes));
+        for (layer, alive, reply) in rx {
+            if alive.strong_count() == 0 {
+                continue;
+            }
+            let _ = reply.send(layer.decode());
         }
     });
     tx
 }
 #[derive(Default)]
 struct LazyTexture {
+    alive: std::sync::Arc<()>,
     texture: std::cell::OnceCell<TextureHandle>,
     decoded: std::cell::Cell<Option<std::sync::mpsc::Receiver<ColorImage>>>,
 }
 impl LazyTexture {
-    fn prepare(&mut self, decoder: &std::sync::mpsc::Sender<DecodeRequest>, bytes: &'static [u8]) {
+    fn prepare(&mut self, decoder: &std::sync::mpsc::Sender<DecodeRequest>, layer: Layer) {
         if self.texture.get().is_none() && self.decoded.get_mut().is_none() {
             let (tx, rx) = std::sync::mpsc::channel();
-            if decoder.send((bytes, tx)).is_ok() {
+            if decoder
+                .send((layer, std::sync::Arc::downgrade(&self.alive), tx))
+                .is_ok()
+            {
                 self.decoded.set(Some(rx));
             }
         }
     }
-    fn id(&self, ctx: &Context, bytes: &[u8], name: &str) -> TextureId {
+    fn id(&self, ctx: &Context, layer: Layer, name: &str) -> TextureId {
         self.texture
             .get_or_init(|| {
                 let image = self
                     .decoded
                     .take()
                     .and_then(|job| job.recv().ok())
-                    .unwrap_or_else(|| decode_image(bytes));
+                    .unwrap_or_else(|| layer.decode());
                 ctx.load_texture(name, image, TextureOptions::LINEAR)
             })
             .id()
     }
 }
-// The four selectors already need every thumbnail. Keep one copy per
+// The selectors already need every thumbnail. Keep one copy per
 // palette and never decode full-size PNGs on the settings render path.
 #[derive(Default)]
 struct PaletteImages {
@@ -269,24 +425,60 @@ struct PaletteImages {
     illustration: LazyTexture,
 }
 
-pub struct Art {
-    images: [PaletteImages; 4],
-    decoder: std::sync::mpsc::Sender<DecodeRequest>,
-    pub theme_id: usize,
-    detail: Option<std::sync::mpsc::Receiver<ColorImage>>,
-    tiles: Vec<TextureHandle>,
-    tiles_borders: bool,
+macro_rules! tex {
+    ($ctx:expr,$n:literal) => {{
+        let mut im = image::load_from_memory(include_bytes!(concat!("../assets/", $n, ".png")))
+            .unwrap()
+            .into_rgba8();
+        for px in im.pixels_mut() {
+            let a = px[3] as u16;
+            for channel in &mut px.0[..3] {
+                *channel = ((*channel as u16 * a + 127) / 255) as u8;
+            }
+        }
+        $ctx.load_texture(
+            $n,
+            ColorImage::from_rgba_premultiplied([im.width() as _, im.height() as _], &im),
+            TextureOptions::LINEAR,
+        )
+    }};
+}
+// Classic glass panels are not drawn by the Atlas layout.
+struct GlassTextures {
     blur: TextureHandle,
-    icons: TextureHandle,
-    pub logo: TextureHandle,
-    pub app_icon: TextureHandle,
-    pub empty: TextureHandle,
     side: TextureHandle,
     chart: TextureHandle,
     range: TextureHandle,
     dashboard: TextureHandle,
     summary: TextureHandle,
     library: TextureHandle,
+}
+impl GlassTextures {
+    fn new(ctx: &Context) -> Self {
+        Self {
+            blur: tex!(ctx, "blur"),
+            side: tex!(ctx, "side"),
+            chart: tex!(ctx, "chart"),
+            range: tex!(ctx, "range"),
+            dashboard: tex!(ctx, "dashboard"),
+            summary: tex!(ctx, "summary"),
+            library: tex!(ctx, "library"),
+        }
+    }
+}
+pub struct Art {
+    images: [PaletteImages; THEMES.len()],
+    decoder: std::sync::mpsc::Sender<DecodeRequest>,
+    pub theme_id: usize,
+    detail: Option<std::sync::mpsc::Receiver<ColorImage>>,
+    preview_detail: std::cell::Cell<bool>,
+    detail_used: bool,
+    idle_since: Option<f64>,
+    tiles: Vec<TextureHandle>,
+    tiles_borders: bool,
+    glass: std::cell::OnceCell<GlassTextures>,
+    icons: TextureHandle,
+    pub empty: TextureHandle,
 }
 impl Art {
     pub fn tiles(&self) -> Option<&[TextureHandle]> {
@@ -297,9 +489,35 @@ impl Art {
         self.tiles().filter(|_| self.tiles_borders == borders)
     }
 
+    pub fn request_preview_detail(&self) {
+        self.preview_detail.set(true);
+    }
+    // Let a quick zoom reversal reuse the HD layer. Once the map is out
+    // of view, release its four 10 MiB textures and any queued decode.
+    pub fn finish_map_frame(&mut self, ctx: &Context) {
+        if self.preview_detail.take() {
+            self.prepare_detail(ctx);
+        }
+        if std::mem::take(&mut self.detail_used) || (self.tiles.is_empty() && self.detail.is_none())
+        {
+            self.idle_since = None;
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        let remaining = 8. - (now - *self.idle_since.get_or_insert(now));
+        if remaining > 0. {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+        } else {
+            self.tiles.clear();
+            self.detail = None;
+            self.idle_since = None;
+        }
+    }
+
     // Keep the overview visible while the four high-resolution quadrants decode.
     // Upload at most one quadrant per frame, even if the worker finishes early.
     pub fn prepare_detail(&mut self, ctx: &Context) {
+        self.detail_used = true;
         let borders = crate::locale::prefs().map.borders;
         if borders != self.tiles_borders {
             self.tiles_borders = borders;
@@ -321,19 +539,14 @@ impl Art {
             }
             return;
         }
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
         self.detail = Some(rx);
         let ctx = ctx.clone();
         let theme = self.theme_id;
         std::thread::spawn(move || {
-            let quadrants = if borders {
-                &ATLAS[theme][3..]
-            } else {
-                &BASE[theme][1..]
-            };
-            for png in quadrants {
-                let im = image::load_from_memory(png).unwrap().into_rgb8();
-                let image = ColorImage::from_rgb([im.width() as usize, im.height() as usize], &im);
+            let start = if borders { 3 } else { 1 };
+            for i in start..start + 4 {
+                let image = Layer::new(theme, borders, i).decode();
                 if tx.send(image).is_err() {
                     return;
                 }
@@ -348,7 +561,7 @@ impl Art {
             .get_or_init(|| {
                 ctx.load_texture(
                     "mini",
-                    decode_image(ATLAS[index][2]),
+                    Layer::new(index, true, 2).decode(),
                     TextureOptions::LINEAR,
                 )
             })
@@ -358,32 +571,47 @@ impl Art {
         if borders {
             self.map(ctx)
         } else {
-            self.images[self.theme_id]
-                .base
-                .id(ctx, BASE[self.theme_id][0], "map-no-regions")
+            self.images[self.theme_id].base.id(
+                ctx,
+                Layer::new(self.theme_id, false, 0),
+                "map-no-regions",
+            )
         }
     }
     pub fn map(&self, ctx: &Context) -> TextureId {
         self.images[self.theme_id]
             .overview
-            .id(ctx, ATLAS[self.theme_id][0], "overview")
+            .id(ctx, Layer::new(self.theme_id, true, 0), "overview")
     }
     pub fn illustration(&self, ctx: &Context) -> TextureId {
-        self.images[self.theme_id]
-            .illustration
-            .id(ctx, ATLAS[self.theme_id][1], "illustration")
+        self.images[self.theme_id].illustration.id(
+            ctx,
+            Layer::new(self.theme_id, true, 1),
+            "illustration",
+        )
     }
     pub fn recolor(&mut self) {
         if self.theme_id != palette() {
             // Decode previously visited views off-thread, but defer the GPU
             // upload until the view is actually drawn.
             let i = palette();
+            // Keep fast switching back to the previous theme. All other
+            // palettes need only their small settings thumbnail.
+            for (index, images) in self.images.iter_mut().enumerate() {
+                if index != i && index != self.theme_id {
+                    images.base = Default::default();
+                    images.overview = Default::default();
+                    images.illustration = Default::default();
+                }
+            }
             if self
                 .images
                 .iter()
                 .any(|p| p.overview.texture.get().is_some())
             {
-                self.images[i].overview.prepare(&self.decoder, ATLAS[i][0]);
+                self.images[i]
+                    .overview
+                    .prepare(&self.decoder, Layer::new(i, true, 0));
             }
             if self
                 .images
@@ -392,7 +620,7 @@ impl Art {
             {
                 self.images[i]
                     .illustration
-                    .prepare(&self.decoder, ATLAS[i][1]);
+                    .prepare(&self.decoder, Layer::new(i, true, 1));
             }
             self.theme_id = i;
             self.tiles.clear();
@@ -401,43 +629,19 @@ impl Art {
     }
 
     pub fn new(ctx: &Context) -> Self {
-        macro_rules! tex {
-            ($n:literal) => {{
-                let mut im =
-                    image::load_from_memory(include_bytes!(concat!("../assets/", $n, ".png")))
-                        .unwrap()
-                        .into_rgba8();
-                for px in im.pixels_mut() {
-                    let a = px[3] as u16;
-                    for channel in &mut px.0[..3] {
-                        *channel = ((*channel as u16 * a + 127) / 255) as u8;
-                    }
-                }
-                ctx.load_texture(
-                    $n,
-                    ColorImage::from_rgba_premultiplied([im.width() as _, im.height() as _], &im),
-                    TextureOptions::LINEAR,
-                )
-            }};
-        }
         Self {
             theme_id: palette(),
             images: Default::default(),
             decoder: image_decoder(),
             detail: None,
+            preview_detail: Default::default(),
+            detail_used: false,
+            idle_since: None,
             tiles: Default::default(),
             tiles_borders: true,
-            blur: tex!("blur"),
-            icons: tex!("icons"),
-            logo: tex!("logo"),
-            app_icon: tex!("uce"),
-            empty: tex!("empty"),
-            side: tex!("side"),
-            chart: tex!("chart"),
-            range: tex!("range"),
-            dashboard: tex!("dashboard"),
-            summary: tex!("summary"),
-            library: tex!("library"),
+            glass: Default::default(),
+            icons: tex!(ctx, "icons"),
+            empty: tex!(ctx, "empty"),
         }
     }
 }
@@ -460,6 +664,10 @@ impl Canvas<'_> {
         );
     }
     pub fn glass(&self, b: Rect) {
+        let glass = self
+            .art
+            .glass
+            .get_or_init(|| GlassTextures::new(self.p.ctx()));
         let radius = 16;
         self.p.add(
             epaint::RectShape::filled(
@@ -478,7 +686,7 @@ impl Canvas<'_> {
                 )
             } else {
                 (
-                    self.art.blur.id(),
+                    glass.blur.id(),
                     uv,
                     Color32::from_rgba_premultiplied(160, 165, 174, 212),
                 )
@@ -518,12 +726,12 @@ impl Canvas<'_> {
             StrokeKind::Inside,
         );
         let glow = match b.width() as i32 {
-            93 => Some(&self.art.side),
-            500 => Some(&self.art.chart),
-            360 => Some(&self.art.range),
-            875.. if b.left() == 533. => Some(&self.art.dashboard),
-            308 => Some(&self.art.summary),
-            1259.. if b.height() > 200. => Some(&self.art.library),
+            93 => Some(&glass.side),
+            500 => Some(&glass.chart),
+            360 => Some(&glass.range),
+            875.. if b.left() == 533. => Some(&glass.dashboard),
+            308 => Some(&glass.summary),
+            1259.. if b.height() > 200. => Some(&glass.library),
             _ => None,
         };
         if let Some(tex) = glow {
@@ -562,6 +770,37 @@ impl Canvas<'_> {
         label: &str,
         kind: Kind,
     ) -> bool {
+        let hint = match icon {
+            Some(1) => Some("Swap locations"),
+            Some(3) => Some(if self.uv.is_some() {
+                "Save location"
+            } else {
+                "Save study"
+            }),
+            Some(4) => Some("List view"),
+            Some(6) => Some("Zoom in"),
+            Some(7) => Some("Zoom out"),
+            Some(8) => Some("Remove from saved"),
+            Some(12) => Some("Reset zoom"),
+            Some(18) => Some("Grid view"),
+            _ => None,
+        };
+        self.button_inner(ui, b, icon, label, kind, hint)
+    }
+
+    pub fn icon_button(&self, ui: &mut Ui, b: Rect, icon: usize, hint: &str, kind: Kind) -> bool {
+        self.button_inner(ui, b, Some(icon), "", kind, Some(hint))
+    }
+
+    fn button_inner(
+        &self,
+        ui: &mut Ui,
+        b: Rect,
+        icon: Option<usize>,
+        label: &str,
+        kind: Kind,
+        hint: Option<&str>,
+    ) -> bool {
         let label = tr(label);
         let b = if !label.is_empty()
             && (36. ..=44.).contains(&b.height())
@@ -573,21 +812,7 @@ impl Canvas<'_> {
         };
         let res = hit(ui, b);
         if label.is_empty()
-            && let Some(hint) = match icon {
-                Some(1) => Some("Swap locations"),
-                Some(3) => Some(if self.uv.is_some() {
-                    "Save location"
-                } else {
-                    "Save study"
-                }),
-                Some(4) => Some("List view"),
-                Some(6) => Some("Zoom in"),
-                Some(7) => Some("Zoom out"),
-                Some(8) => Some("Remove from saved"),
-                Some(12) => Some("Reset zoom"),
-                Some(18) => Some("Grid view"),
-                _ => None,
-            }
+            && let Some(hint) = hint
         {
             crate::hover_hint(ui, &res, hint);
         }
@@ -599,29 +824,37 @@ impl Canvas<'_> {
         let b = b.shrink(crate::interface::travel(press));
         let (shape, ink) = control(&self.p, b, &res, kind, false);
         self.p.add(shape);
-        let w = if label.is_empty() {
-            0.
+        let icon_size = if b.height() > 50. { 32. } else { 16. };
+        let icon_space = if icon.is_some() { icon_size + 8. } else { 0. };
+        if label.is_empty() {
+            if let Some(i) = icon {
+                self.icon(i, b.center(), icon_size, ink);
+            }
         } else {
-            self.p
-                .layout_no_wrap(label.to_owned(), font(13.), ink)
-                .size()
-                .x
-                + 8.
-        };
-        if let Some(i) = icon {
-            self.icon(
-                i,
-                b.center() - vec2(w * 0.5, 0.),
-                if b.height() > 50. { 32. } else { 16. },
-                ink,
-            );
-        }
-        if !label.is_empty() {
-            center(
-                &self.p,
-                b.center() + vec2(if icon.is_some() { 12. } else { 0. }, 0.),
-                label,
-                13.,
+            // Center the icon and the actual localized label as a single unit.
+            // Keep the glyphs stationary while the pressed border contracts.
+            let available = (res.rect.width() - icon_space - 14.).max(1.);
+            let mut job =
+                epaint::text::LayoutJob::simple_singleline(label.to_owned(), font(13.), ink);
+            job.wrap.max_width = available;
+            job.wrap.max_rows = 1;
+            job.wrap.break_anywhere = true;
+            let galley = self.p.layout_job(job);
+            let left = b.center().x - (galley.size().x + icon_space) * 0.5;
+            if let Some(i) = icon {
+                self.icon(
+                    i,
+                    pos2(left + icon_size * 0.5, b.center().y),
+                    icon_size,
+                    ink,
+                );
+            }
+            if galley.elided && crate::interface::options().tooltips {
+                res.clone().on_hover_text(label);
+            }
+            self.p.galley(
+                pos2(left + icon_space, b.center().y - galley.size().y * 0.5),
+                galley,
                 ink,
             );
         }
@@ -682,7 +915,13 @@ pub fn control(
         ),
     };
     (
-        epaint::RectShape::new(b, CONTROL_RADIUS, fill, (1., stroke), StrokeKind::Inside),
+        epaint::RectShape::new(
+            b,
+            CONTROL_RADIUS,
+            fill,
+            (if res.has_focus() { 1.6 } else { 1. }, stroke),
+            StrokeKind::Inside,
+        ),
         ink,
     )
 }
@@ -917,6 +1156,16 @@ fn detailed_map_loads_once_at_full_resolution() {
     assert!(art.tiles_for(true).is_some());
     assert!(art.tiles_for(false).is_none());
     assert!(art.tiles.iter().all(|t| t.size() == [2048, 1280]));
+    for (time, expected) in [(1., true), (2., true), (9., true), (10.1, false)] {
+        let _ = ctx.run(
+            RawInput {
+                time: Some(time),
+                ..Default::default()
+            },
+            |ctx| art.finish_map_frame(ctx),
+        );
+        assert_eq!(art.tiles().is_some(), expected);
+    }
 }
 
 #[test]
@@ -933,9 +1182,49 @@ fn palette_switch_reuses_maps_and_skips_unvisited_views() {
     activate(0, &ctx);
     art.recolor();
     assert_eq!(art.map(&ctx), first);
+    activate(1, &ctx);
+    art.recolor();
+    assert!(art.images[2].overview.texture.get().is_none());
+    assert_eq!(art.mini(&ctx, 2), thumb);
+    assert!(art.glass.get().is_none());
     assert!(
         art.images
             .iter()
             .all(|p| p.illustration.texture.get().is_none())
     );
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "release-mode map resource measurement"]
+fn map_resource_profile() {
+    let ctx = Context::default();
+    let mut art = Art::new(&ctx);
+    let bytes = || {
+        ctx.tex_manager()
+            .read()
+            .allocated()
+            .map(|(_, v)| v.bytes_used())
+            .sum::<usize>()
+    };
+    let initial = bytes();
+    let mut times = Vec::new();
+    for theme in 0..THEMES.len() {
+        activate(theme, &ctx);
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            art.recolor();
+            art.mini(ctx, theme);
+            art.map_layer(ctx, true);
+            art.map_layer(ctx, false);
+            art.illustration(ctx);
+        });
+    }
+    println!("initial={} after_all_themes={}", initial, bytes());
+    for _ in 0..7 {
+        let start = std::time::Instant::now();
+        std::hint::black_box(Layer::new(NOIR, true, 3).decode());
+        times.push(start.elapsed().as_secs_f64() * 1000.);
+    }
+    times.sort_by(f64::total_cmp);
+    println!("Noir quadrant decode median {:.2} ms", times[3]);
 }

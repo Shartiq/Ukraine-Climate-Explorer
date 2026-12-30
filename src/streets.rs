@@ -117,7 +117,21 @@ fn decode(bytes: &[u8], theme: usize) -> Option<ColorImage> {
         return None;
     }
     if THEMES[theme].light {
-        if theme == 1 {
+        if theme == SUNRISE {
+            for pixel in img.pixels_mut() {
+                let [r, g, b] = pixel.0;
+                pixel.0 = [r.saturating_add(g / 35), g, (b as u16 * 93 / 100) as u8];
+            }
+        } else if theme == BLOSSOM {
+            for pixel in img.pixels_mut() {
+                let [r, g, b] = pixel.0;
+                pixel.0 = [
+                    r.saturating_add(g / 22),
+                    g.saturating_sub(g / 21),
+                    b.saturating_add(g / 55),
+                ];
+            }
+        } else if theme == 1 {
             for pixel in img.pixels_mut() {
                 pixel[2] = (pixel[2] as f32 * 0.94) as u8;
             }
@@ -126,6 +140,19 @@ fn decode(bytes: &[u8], theme: usize) -> Option<ColorImage> {
     }
     for pixel in img.pixels_mut() {
         pixel.0 = night_ink(pixel.0);
+        if theme == NOIR {
+            let [r, g, b] = pixel.0;
+            let gray = (r as u16 + 2 * g as u16 + b as u16) / 4;
+            let channel = |c: u8| ((gray * 3 + c as u16) / 4).saturating_sub(12) as u8;
+            pixel.0 = [channel(r), channel(g), channel(b)];
+        } else if theme == BOREALIS {
+            let [r, g, b] = pixel.0;
+            pixel.0 = [
+                r.saturating_sub(6),
+                g.saturating_add(6),
+                ((b as u16 * 3 + g as u16) / 4) as u8,
+            ];
+        }
     }
     // Restore local contrast lost to bilinear scaling, especially on house
     // numbers. Use a bounded luminance correction so hues and flat fills stay intact.
@@ -149,10 +176,16 @@ fn decode(bytes: &[u8], theme: usize) -> Option<ColorImage> {
 }
 struct Prepared {
     image: ColorImage,
-    thumbnail: image::RgbImage,
+    thumbnail: Option<image::RgbImage>,
 }
 impl Prepared {
-    fn new(image: ColorImage) -> Self {
+    fn new(image: ColorImage, glass: bool) -> Self {
+        if !glass {
+            return Self {
+                image,
+                thumbnail: None,
+            };
+        }
         // Average the same 8x8 blocks used by the glass backdrop, off the UI thread.
         let thumbnail = image::RgbImage::from_fn(32, 32, |x, y| {
             let mut sum = [0_u32; 3];
@@ -166,7 +199,10 @@ impl Prepared {
             }
             image::Rgb(sum.map(|v| (v / 64) as u8))
         });
-        Self { image, thumbnail }
+        Self {
+            image,
+            thumbnail: Some(thumbnail),
+        }
     }
 }
 
@@ -211,6 +247,7 @@ impl Lane {
         tiles: impl Iterator<Item = Tile>,
         agent: Option<&ureq::Agent>,
         tx: &mpsc::SyncSender<ResultTile>,
+        glass: bool,
     ) {
         let mut queue = self.0.lock().unwrap();
         queue.replace(tiles);
@@ -240,7 +277,7 @@ impl Lane {
                     let result = ResultTile {
                         tile,
                         source,
-                        image: image.map(Prepared::new),
+                        image: image.map(|image| Prepared::new(image, glass)),
                         stale,
                     };
                     if tx.send(result).is_err() {
@@ -262,7 +299,7 @@ struct StreetTexture {
     handle: TextureHandle,
     loaded: f64,
     last_used: f64,
-    thumbnail: image::RgbImage,
+    thumbnail: Option<image::RgbImage>,
     stale: bool,
 }
 pub struct Streets {
@@ -276,6 +313,7 @@ pub struct Streets {
     textures: HashMap<Tile, StreetTexture>,
     last: Rect,
     level: u8,
+    pub classic_glass: bool,
     blur: Option<TextureHandle>,
     settled: f64,
     destination: Rect,
@@ -297,6 +335,7 @@ impl Default for Streets {
             textures: Default::default(),
             last: Rect::NOTHING,
             level: 0,
+            classic_glass: false,
             blur: None,
             settled: 0.,
             destination: Rect::NOTHING,
@@ -368,7 +407,9 @@ fn draw(
         Color32::WHITE.gamma_multiply(alpha),
     );
     if let Some(bg) = backdrop.as_mut() {
-        let sample = &tex.thumbnail;
+        let Some(sample) = &tex.thumbnail else {
+            return;
+        };
         let size = vec2(180., 112.);
         let min = (b.min - view.min) / view.size() * size;
         let max = (b.max - view.min) / view.size() * size;
@@ -496,6 +537,7 @@ impl Streets {
                     .filter(|id| !self.textures.contains_key(id) && !self.missing.contains(id)),
                 None,
                 &self.tx,
+                self.classic_glass,
             );
             // Only request visible tiles that will also be visible when the current
             // gesture ends. Never download intermediate levels during a fast zoom.
@@ -524,14 +566,19 @@ impl Streets {
                     requests.push(tile);
                 }
             }
-            self.network
-                .schedule(ctx, requests.into_iter(), Some(&self.agent), &self.tx);
+            self.network.schedule(
+                ctx,
+                requests.into_iter(),
+                Some(&self.agent),
+                &self.tx,
+                self.classic_glass,
+            );
             if refresh && now < self.settled {
                 ctx.request_repaint_after(Duration::from_secs_f64(self.settled - now));
             }
         }
-        let mut backdrop =
-            changed.then(|| image::RgbImage::from_pixel(180, 112, image::Rgb([18, 24, 32])));
+        let mut backdrop = (changed && self.classic_glass)
+            .then(|| image::RgbImage::from_pixel(180, 112, image::Rgb([18, 24, 32])));
         // Keep a continuous background under freshly arrived tiles as they fade in.
         if uv.width() <= 1. / 32. {
             p.rect_filled(view, 0, tone().paper);
@@ -643,16 +690,20 @@ impl Streets {
                 );
             }
         }
-        while self.textures.len() > MAX_TILES {
-            let Some((&id, _)) = self
+        // Keep spare tiles for reverse pans and adjacent zoom levels. Only
+        // large displays need the full 160-tile budget.
+        let budget = (visible_ids.len() * 2).clamp(64, MAX_TILES);
+        if self.textures.len() > budget {
+            let mut oldest: Vec<_> = self
                 .textures
                 .iter()
                 .filter(|(id, _)| !visible_ids.contains(id))
-                .min_by(|a, b| a.1.last_used.total_cmp(&b.1.last_used))
-            else {
-                break;
-            };
-            self.textures.remove(&id);
+                .map(|(id, t)| (*id, t.last_used))
+                .collect();
+            oldest.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+            for (id, _) in oldest.into_iter().take(self.textures.len() - budget) {
+                self.textures.remove(&id);
+            }
         }
         if let Some(bg) = backdrop {
             let blurred = image::imageops::blur(&bg, 2.1);
@@ -696,6 +747,59 @@ impl Streets {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "release-mode simulated pan, no network"]
+    fn pan_resource_profile() {
+        let ctx = Context::default();
+        let mut layer = Streets::default();
+        layer.network.0.lock().unwrap().workers = 3;
+        layer.disk.0.lock().unwrap().workers = 2;
+        let view = r(0., 0., 1440., 900.);
+        let focus = view.center();
+        let start =
+            Rect::from_center_size(map::location_uv(Location::City(1)), Vec2::splat(1. / 2400.));
+        let z = level(start, view, 1.);
+        let handle = ctx.load_texture(
+            "fixture",
+            ColorImage::new([256, 256], tone().a),
+            TextureOptions::LINEAR,
+        );
+        for (id, _) in visible(start, view, z, focus) {
+            layer.textures.insert(
+                id,
+                StreetTexture {
+                    handle: handle.clone(),
+                    loaded: 0.,
+                    last_used: 0.,
+                    stale: false,
+                    thumbnail: None,
+                },
+            );
+        }
+        let mut samples = Vec::new();
+        for frame in 0..121 {
+            let uv = start.translate(vec2(frame as f32 * 0.0000002, 0.));
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(view),
+                    time: Some(5. + frame as f64 / 60.),
+                    ..Default::default()
+                },
+                |ctx| {
+                    let p = ctx.layer_painter(LayerId::background());
+                    let now = std::time::Instant::now();
+                    layer.paint(&p, uv, view, uv, focus, false);
+                    samples.push(now.elapsed().as_secs_f64() * 1000000.);
+                },
+            );
+        }
+        samples.sort_by(f64::total_cmp);
+        println!(
+            "Atlas street paint CPU median {:.1} us p95 {:.1} us",
+            samples[60], samples[114]
+        );
+    }
+
     #[test]
     fn rapid_zoom_prioritizes_focus_and_cancels_obsolete_jobs() {
         let ctx = Context::default();
@@ -764,9 +868,9 @@ mod tests {
             y: 14,
         };
         assert_eq!(tile.crop(11), r(0.5, 0., 0.5, 0.5));
-        let image = Prepared::new(ColorImage::new([256, 256], tone().a));
+        let image = Prepared::new(ColorImage::new([256, 256], tone().a), true);
         assert_eq!(
-            image.thumbnail.get_pixel(0, 0).0,
+            image.thumbnail.as_ref().unwrap().get_pixel(0, 0).0,
             [tone().a.r(), tone().a.g(), tone().a.b()]
         );
         layer

@@ -170,11 +170,12 @@ pub(super) fn sparkline(p: &Painter, view: PlotView, b: Rect, series: &Series, r
         }
         if let Some((k, a)) = prev
             && k + 1 == key
+            && front > a.x
+            && x >= b.left()
+            && a.x <= b.right()
         {
-            if front > a.x && x >= b.left() && a.x <= b.right() {
-                let fraction = ((front - a.x) / (x - a.x)).min(1.);
-                plot.line_segment([a, a.lerp(pt, fraction)], (2., tone().a));
-            }
+            let fraction = ((front - a.x) / (x - a.x)).min(1.);
+            plot.line_segment([a, a.lerp(pt, fraction)], (2., tone().a));
         }
         if n as f32 * axis.span < 36. && x < front + 5. && b.expand(0.1).contains(pt) {
             let opacity = ((front - x + 5.) / 10.).clamp(0., 1.);
@@ -875,10 +876,10 @@ impl State {
                     20.,
                     tone().ink,
                 );
-                for j in 0..cities.len() {
+                for (j, name) in names.iter().take(cities.len()).enumerate() {
                     let x = right - 322. + j as f32 * 110.;
                     dot(p, x, split + 43., colors()[j]);
-                    text(p, x + 10., split + 43., &names[j], 12., tone().ink);
+                    text(p, x + 10., split + 43., name, 12., tone().ink);
                 }
             }
             let mut view = navigation(
@@ -1105,12 +1106,12 @@ impl State {
         locations_map(c, q, r(x, 360., 303., 150.));
         line(p, x, 530., 303.);
         text(p, x, 556., "Details", 16., tone().ink);
-        for i in 0..cities.len() {
+        for (i, name) in names.iter().take(cities.len()).enumerate() {
             end(
                 p,
                 w - 99. + 67. * i as f32,
                 556.,
-                address::fit(p, &names[i], 13., 65.),
+                address::fit(p, name, 13., 65.),
                 13.,
                 colors()[i],
             );

@@ -44,7 +44,10 @@ impl Explorer {
             self.switch_proof(ctx);
             return;
         }
-        let about_proof = std::env::args().any(|a| a == "--about-proof");
+        let feedback_proof = std::env::args().any(|a| a == "--feedback-proof");
+        let palette_proof = std::env::args().any(|a| a == "--palette-proof");
+        let brand_proof = std::env::args().any(|a| a == "--brand-proof");
+        let about_proof = brand_proof || std::env::args().any(|a| a == "--about-proof");
         let storage_proof = std::env::args().any(|a| a == "--storage-proof");
         let interface_proof = std::env::args().any(|a| a == "--interface-proof");
         let map_proof = std::env::args().any(|a| a == "--map-proof");
@@ -79,7 +82,13 @@ impl Explorer {
                 .flat_map(|p| p.to_array())
                 .collect::<Vec<_>>();
             image::save_buffer(
-                if about_proof {
+                if feedback_proof {
+                    format!("feedback-{index}.png")
+                } else if palette_proof {
+                    format!("palette-{index}.png")
+                } else if brand_proof {
+                    format!("brand-{index}.png")
+                } else if about_proof {
                     format!("about-{index}.png")
                 } else if storage_proof {
                     format!("storage-{index}.png")
@@ -114,7 +123,11 @@ impl Explorer {
             start = -1.;
             requested = false;
         }
-        let frames = if about_proof {
+        let frames = if feedback_proof {
+            3
+        } else if palette_proof {
+            6
+        } else if about_proof {
             4
         } else if storage_proof {
             4
@@ -147,7 +160,43 @@ impl Explorer {
                     atlas::SettingsTab::Appearance
                 };
         }
-        if about_proof {
+        if feedback_proof {
+            if start < 0. {
+                start = now;
+                activate([BOREALIS, SUNRISE, 2][index], ctx);
+                self.art.recolor();
+                self.state.page = Page::Settings;
+                self.state.atlas.tab = atlas::SettingsTab::About;
+                locale::set(locale::Preferences {
+                    language: if index == 2 { 1 } else { 2 },
+                    ..Default::default()
+                });
+                if index > 0 {
+                    use about::feedback::{Form, Topic};
+                    self.state.message = Some(Notice::Feedback(Form::new(
+                        if index == 1 { Topic::Bug } else { Topic::Idea },
+                        &mut self.state.drafts,
+                    )));
+                }
+            }
+        } else if palette_proof {
+            if start < 0. {
+                start = now;
+                activate(if index < 3 { BLOSSOM } else { NOIR }, ctx);
+                self.state.atlas.theme_scroll = if index < 3 { 0. } else { 2000. };
+                self.art.recolor();
+                self.state.page = if index % 3 == 1 {
+                    Page::Explore
+                } else {
+                    Page::Settings
+                };
+                self.state.atlas.tab = if index % 3 == 2 {
+                    atlas::SettingsTab::About
+                } else {
+                    atlas::SettingsTab::Appearance
+                };
+            }
+        } else if about_proof {
             if start < 0. {
                 start = now;
                 activate([2, 0, 3, 1][index], ctx);
@@ -156,16 +205,16 @@ impl Explorer {
                 }
                 self.art.recolor();
                 self.state.page = Page::Settings;
-                self.state.atlas.tab = if index == 2 {
+                self.state.atlas.tab = if !brand_proof && index == 2 {
                     atlas::SettingsTab::Interface
                 } else {
                     atlas::SettingsTab::About
                 };
                 let mut p = locale::prefs();
                 p.language = if index == 0 { 1 } else { 2 };
-                p.interface.scale = if index == 2 { 4 } else { 1 };
+                p.interface.scale = if !brand_proof && index == 2 { 4 } else { 1 };
                 locale::set(p);
-                if index == 3 {
+                if !brand_proof && index == 3 {
                     self.state.message = Some(Notice::Licenses(Default::default()));
                 }
             }
