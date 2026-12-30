@@ -1,0 +1,26 @@
+1 ICON "assets/uce.ico"
+
+1 VERSIONINFO
+FILEVERSION UCE_VERSION
+PRODUCTVERSION UCE_VERSION
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Shartiq"
+            VALUE "FileDescription", "Ukraine Climate Explorer"
+            VALUE "FileVersion", UCE_STRING_VERSION
+            VALUE "InternalName", "UCE-Atlas"
+            VALUE "OriginalFilename", "UCE-Atlas.exe"
+            VALUE "ProductName", "Ukraine Climate Explorer"
+            VALUE "ProductVersion", UCE_STRING_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

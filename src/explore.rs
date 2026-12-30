@@ -3,11 +3,11 @@ pub fn pin(p: &Painter, pt: Pos2) {
     p.circle(
         pt,
         23.,
-        GOLD.gamma_multiply(0.11),
-        (2., GOLD.gamma_multiply(0.45)),
+        tone().a.gamma_multiply(0.11),
+        (2., tone().a.gamma_multiply(0.45)),
     );
-    p.circle(pt, 14., BG, (3., GOLD));
-    p.circle_filled(pt, 5., GOLD);
+    p.circle(pt, 14., tone().surface, (3., tone().a));
+    p.circle_filled(pt, 5., tone().a);
 }
 fn value(v: Option<f64>, unit: &str) -> String {
     v.map_or("—".into(), |v| format!("{v:.1} {unit}"))
@@ -38,7 +38,7 @@ impl State {
         let mut fx = Motion::new(self, p);
         fx.panel(15., vec2(0., -10.));
         c.glass(r(1074. + dx, 32., 280., 80.));
-        c.icon(14, pos2(1094. + dx, 53.), 14., FG);
+        c.icon(14, pos2(1094. + dx, 53.), 14., tone().ink);
         text(
             p,
             1107. + dx,
@@ -49,7 +49,7 @@ impl State {
                 "Air temperature, °C"
             },
             12.,
-            MID,
+            tone().mute,
         );
         fx.item(95.);
         let mut mesh = Mesh::default();
@@ -79,7 +79,7 @@ impl State {
                 pos2(1097. + dx + i as f32 * 39., 92.),
                 ["−20", "−10", "0", "+10", "+20", "+30", "+40"][i],
                 11.,
-                DIM,
+                tone().soft,
             );
         }
         p.add(mesh);
@@ -87,7 +87,7 @@ impl State {
             && let Some(stats) = self.current().and_then(|r| r.cities[0].stats.as_ref())
         {
             let marker = 1087. + dx + ((stats.avg as f32 + 20.) / 60.).clamp(0., 1.) * 254.;
-            p.circle(pos2(marker, 73.), 5., BG, (2., FG));
+            p.circle(pos2(marker, 73.), 5., tone().surface, (2., tone().ink));
             right(
                 p,
                 1341. + dx,
@@ -102,7 +102,7 @@ impl State {
                     ),
                     stats.avg
                 ),
-                FG,
+                tone().ink,
             );
         }
         fx.finish_item();
@@ -141,7 +141,7 @@ impl State {
                         y + 20.,
                         address::fit(p, street, 15., 202.),
                         15.,
-                        FG,
+                        tone().ink,
                     );
                     text(
                         p,
@@ -149,7 +149,7 @@ impl State {
                         y + 39.,
                         address::fit(p, town, 12., 202.),
                         12.,
-                        MID,
+                        tone().mute,
                     );
                     if ui.rect_contains_pointer(r(x + 62., y + 7., 208., 60.)) {
                         egui_tooltip(ui, &name);
@@ -161,7 +161,7 @@ impl State {
                         y + 29.,
                         &name,
                         if name.len() > 16 { 16. } else { 20. },
-                        FG,
+                        tone().ink,
                     );
                 }
                 mono(
@@ -169,7 +169,7 @@ impl State {
                     x + 65.,
                     y + 58.,
                     format!("{lat:.6}° N, {lon:.6}° E"),
-                    DIM,
+                    tone().soft,
                 );
                 if c.button(ui, r(x + 271., y + 17., 32., 32.), Some(8), "", Kind::Plain) {
                     self.location = false
@@ -182,7 +182,7 @@ impl State {
                     fx.item(95. + i as f32 * 48.);
                     let a = x + 17. + 98. * i as f32;
                     p.rect_filled(r(a, y + 79., 90., 62.), 10, white(15));
-                    text(p, a + 11., y + 96., label, 12., MID);
+                    text(p, a + 11., y + 96., label, 12., tone().mute);
                     let v = city.and_then(|c| {
                         let s = c.series(i);
                         if i == 1 {
@@ -201,9 +201,9 @@ impl State {
                         Align2::LEFT_CENTER,
                         &s,
                         font(if s.len() > 4 { 16. } else { 20. }),
-                        FG,
+                        tone().ink,
                     );
-                    text(p, rect.right() + 2., y + 123., unit, 11., MID);
+                    text(p, rect.right() + 2., y + 123., unit, 11., tone().mute);
                 }
                 fx.item(220.);
                 if c.button(
@@ -324,7 +324,7 @@ impl State {
             );
             cap(p, 267., 840. + dy, "Date");
         } else {
-            c.icon(23, pos2(282., 665. + dy), 28., GOLD);
+            c.icon(23, pos2(282., 665. + dy), 28., tone().a);
             center(
                 p,
                 pos2(282., 705. + dy),
@@ -334,7 +334,7 @@ impl State {
                     "Load data to view temperature"
                 },
                 15.,
-                FG,
+                tone().ink,
             );
             center(
                 p,
@@ -345,7 +345,7 @@ impl State {
                     "Choose a period and press Load Data"
                 },
                 12.,
-                MID,
+                tone().mute,
             );
         }
     }
@@ -382,7 +382,7 @@ impl State {
         {
             fx.item(55. + i as f32 * 48.);
             let left = a + 183. * i as f32;
-            text(p, left, y + 61., label, 12., MID);
+            text(p, left, y + 61., label, 12., tone().mute);
             let rect = r(left, y + 75., 127., 40.);
             let place = if i == 0 {
                 self.query.primary
@@ -410,7 +410,7 @@ impl State {
             }
         }
         fx.item(154.);
-        text(p, a, y + 135., "Period", 12., MID);
+        text(p, a, y + 135., "Period", 12., tone().mute);
         if self.picker.field(
             ui,
             c,
@@ -437,11 +437,11 @@ impl State {
                 .all(|c| c.stats.as_ref().is_some_and(|s| s.count == n))
         });
         let color = if full {
-            GREEN
+            success()
         } else if report.is_some() {
-            ORANGE
+            tone().hot
         } else {
-            DIM
+            tone().soft
         };
         p.rect_filled(
             r(a + 218., y + 225., 92., 22.),
@@ -469,7 +469,7 @@ impl State {
                 y + 270.,
                 "Select a location to check coverage",
                 12.,
-                MID,
+                tone().mute,
             );
             p.rect_filled(r(a, y + 286., 310., 6.), 3, white(22));
         }
@@ -490,14 +490,14 @@ impl State {
             } else {
                 &label
             };
-            dot(p, left + 4., y + 265., COLORS[i]);
+            dot(p, left + 4., y + 265., colors()[i]);
             text(
                 p,
                 left + 13.,
                 y + 265.,
                 address::fit(p, name, 12., if paired { 72. } else { 208. }),
                 12.,
-                FG,
+                tone().ink,
             );
             right(
                 p,
@@ -510,7 +510,7 @@ impl State {
                 } else {
                     format!("{count}/{n}")
                 },
-                FG,
+                tone().ink,
             );
             p.rect_filled(r(left, y + 283., width, 6.), 3, white(22));
             if count > 0 {
@@ -535,7 +535,7 @@ impl State {
                     "No readings".into()
                 },
                 11.,
-                MID,
+                tone().mute,
             );
         }
         if analysis {
@@ -589,11 +589,11 @@ impl State {
                         Align2::RIGHT_CENTER,
                         address::fit(p, data::short_name(&self.addresses.label(id)), 12., 72.),
                         font(11.),
-                        MID,
+                        tone().mute,
                     )
                     .left()
                     - 9.;
-                dot(p, end, 493., COLORS[i]);
+                dot(p, end, 493., colors()[i]);
                 end -= 16.;
             }
         }
@@ -608,7 +608,7 @@ impl State {
         {
             fx.item(55. + i as f32 * 55.);
             let y = [517., 580., 659., 738.][i];
-            text(p, 1073. + dx, y, label, 12., MID);
+            text(p, 1073. + dx, y, label, 12., tone().mute);
             if i > 0 {
                 line(p, 1073. + dx, y - 17., 310.);
             }
@@ -617,7 +617,7 @@ impl State {
                 for (j, city) in report.cities.iter().enumerate() {
                     let x = 1073. + dx + 163. * j as f32;
                     let Some(s) = &city.stats else {
-                        text(p, x, y + 26., "—", 16., DIM);
+                        text(p, x, y + 26., "—", 16., tone().soft);
                         continue;
                     };
                     let v = [s.avg, s.min.0, s.max.0, s.freezing as f64][i];
@@ -631,10 +631,16 @@ impl State {
                             format!("{v:.2} °C")
                         },
                         16.,
-                        FG,
+                        tone().ink,
                     );
                     if i == 1 || i == 2 {
-                        mono(p, x, y + 46., if i == 1 { &s.min.1 } else { &s.max.1 }, DIM);
+                        mono(
+                            p,
+                            x,
+                            y + 46.,
+                            if i == 1 { &s.min.1 } else { &s.max.1 },
+                            tone().soft,
+                        );
                     }
                     if let Some(first) = prev {
                         let delta: f64 = v - first;
@@ -647,13 +653,13 @@ impl State {
                             } else {
                                 format!("Δ {delta:+.2} °C")
                             },
-                            DIM,
+                            tone().soft,
                         );
                     }
                     prev = Some(v);
                 }
             } else {
-                text(p, 1073. + dx, y + 25., "—", 16., MID)
+                text(p, 1073. + dx, y + 25., "—", 16., tone().mute)
             }
         }
     }
@@ -697,7 +703,7 @@ fn coverage_uses_the_card_width_for_one_or_two_locations() {
                 .shapes
                 .iter()
                 .filter_map(|s| match &s.shape {
-                    Shape::Rect(b) if b.fill == GREEN && b.rect.height() == 6. => {
+                    Shape::Rect(b) if b.fill == success() && b.rect.height() == 6. => {
                         Some(b.rect.width())
                     }
                     _ => None,

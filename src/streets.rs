@@ -9,6 +9,12 @@ use std::{
     time::Duration,
 };
 
+// A download started before a cache clear must not put its tile back.
+static CACHE_GENERATION: Mutex<u64> = Mutex::new(0);
+pub(super) fn invalidate_downloads() {
+    *CACHE_GENERATION.lock().unwrap() += 1;
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Tile {
     z: u8,
@@ -38,12 +44,15 @@ impl Tile {
         let dir = std::env::var_os("LOCALAPPDATA")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
-            .join("Ukraine Climate Explorer/osm");
+            .join("UCE Atlas/osm");
         dir.join(format!("{z}-{x}-{y}.png"))
     }
-    fn cached(self) -> (Option<ColorImage>, bool) {
+    fn cached(self, theme: usize) -> (Option<ColorImage>, bool) {
         let path = self.path();
-        let image = fs::read(&path).ok().as_deref().and_then(decode);
+        let image = fs::read(&path)
+            .ok()
+            .as_deref()
+            .and_then(|bytes| decode(bytes, theme));
         let stale = image.is_some()
             && fs::metadata(path)
                 .and_then(|m| m.modified())
@@ -53,13 +62,17 @@ impl Tile {
                 });
         (image, stale)
     }
-    fn fetch(self, agent: &ureq::Agent) -> Option<ColorImage> {
+    fn fetch(self, agent: &ureq::Agent, theme: usize, generation: u64) -> Option<ColorImage> {
         let Self { z, x, y } = self;
         let url = format!("https://tile.openstreetmap.org/{z}/{x}/{y}.png");
         let mut data = Vec::new();
         let mut reader = agent.get(&url).call().ok()?.into_reader().take(1024 * 1024);
         reader.read_to_end(&mut data).ok()?;
-        let image = decode(&data)?;
+        let image = decode(&data, theme)?;
+        let guard = CACHE_GENERATION.lock().unwrap();
+        if generation != *guard {
+            return Some(image);
+        }
         let path = self.path();
         if let Some(dir) = path.parent()
             && fs::create_dir_all(dir).is_ok()
@@ -69,48 +82,50 @@ impl Tile {
         Some(image)
     }
 }
-fn decode(bytes: &[u8]) -> Option<ColorImage> {
+// OSM labels and their halos are already anti-aliased in the source PNG.
+// Keep the luminance ramp continuous within each hue, including brown POI
+// lettering and blue names. Thresholding those shades erases thin strokes.
+fn night_ink([r, g, b]: [u8; 3]) -> [u8; 3] {
+    let [r, g, b] = [r, g, b].map(f32::from);
+    let v = 255. - (0.3 * r + 0.6 * g + 0.1 * b);
+    let gray = [v + 20., v + 27., v + 36.];
+    let (tint, coverage) = if b > r && b > g {
+        (
+            [v * 0.63 + 4., v * 1.15 + 31., v * 1.25 + 59.],
+            (b - r - 18.) / 24.,
+        )
+    } else if g > r && g > b {
+        (
+            [v * 0.68, v * 1.13 + 9., v * 0.91 + 11.],
+            (g - r - 10.) / 22.,
+        )
+    } else if r > b && r >= g {
+        (
+            [v * 1.08 + 72., v * 1.12 + 40., v * 0.75 + 15.],
+            (r - b - 43.) / 34.,
+        )
+    } else {
+        (gray, 0.)
+    };
+    std::array::from_fn(|i| (gray[i] + (tint[i] - gray[i]) * coverage.clamp(0., 1.)) as u8)
+}
+fn decode(bytes: &[u8], theme: usize) -> Option<ColorImage> {
     let mut img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
         .ok()?
         .into_rgb8();
     if img.dimensions() != (256, 256) {
         return None;
     }
-    // Adapt OSM's light palette for a dark map, preserving water and park hues.
+    if THEMES[theme].light {
+        if theme == 1 {
+            for pixel in img.pixels_mut() {
+                pixel[2] = (pixel[2] as f32 * 0.94) as u8;
+            }
+        }
+        return Some(ColorImage::from_rgb([256, 256], &img));
+    }
     for pixel in img.pixels_mut() {
-        let [r, g, b] = pixel.0;
-        let lum = (r as u16 * 3 + g as u16 * 6 + b as u16) / 10;
-        let v = (255 - lum) as u8;
-        pixel.0 = if b > r.saturating_add(27) && b > g {
-            // Saturated blue symbols and text need a lighter ink than water.
-            // Blend anti-aliased glyph edges instead of thresholding them.
-            let ink = ((199. - g as f32) / 82.)
-                .max((163. - r as f32) / 80.)
-                .clamp(0., 1.);
-            [
-                (22. + 99. * ink) as u8,
-                (54. + 150. * ink) as u8,
-                (81. + 166. * ink) as u8,
-            ]
-        } else if g > r.saturating_add(14) && g > b {
-            if g < 156 {
-                [103, 187, 150]
-            } else {
-                [23, 50, 45]
-            }
-        } else if r > b.saturating_add(55) {
-            if g < 115 {
-                [228, 177, 100]
-            } else {
-                [159, 117, 69]
-            }
-        } else {
-            [
-                v.saturating_add(27),
-                v.saturating_add(34),
-                v.saturating_add(44),
-            ]
-        };
+        pixel.0 = night_ink(pixel.0);
     }
     // Restore local contrast lost to bilinear scaling, especially on house
     // numbers. Use a bounded luminance correction so hues and flat fills stay intact.
@@ -204,6 +219,8 @@ impl Lane {
         queue.workers += extra;
         for _ in 0..extra {
             let (queue, tx, ctx, agent) = (self.0.clone(), tx.clone(), ctx.clone(), agent.cloned());
+            let theme = palette();
+            let generation = *CACHE_GENERATION.lock().unwrap();
             std::thread::spawn(move || {
                 loop {
                     let tile = {
@@ -215,9 +232,9 @@ impl Lane {
                         tile
                     };
                     let (source, image, stale) = if let Some(agent) = &agent {
-                        (Source::Network, tile.fetch(agent), false)
+                        (Source::Network, tile.fetch(agent, theme, generation), false)
                     } else {
-                        let (image, stale) = tile.cached();
+                        let (image, stale) = tile.cached(theme);
                         (Source::Disk, image, stale)
                     };
                     let result = ResultTile {
@@ -434,14 +451,28 @@ impl Streets {
         }
         changed
     }
-    pub fn paint(&mut self, p: &Painter, uv: Rect, view: Rect, destination: Rect, focus: Pos2) {
+    pub fn paint(
+        &mut self,
+        p: &Painter,
+        uv: Rect,
+        view: Rect,
+        destination: Rect,
+        focus: Pos2,
+        fading_out: bool,
+    ) {
         let ctx = p.ctx();
         let now = ctx.input(|i| i.time);
-        let z = level(uv, view, ctx.pixels_per_point());
+        let z = if fading_out {
+            // Keep the current tile grid during the short return to the overview.
+            self.pause();
+            self.level.min(level(uv, view, ctx.pixels_per_point()) + 1)
+        } else {
+            level(uv, view, ctx.pixels_per_point())
+        };
         let moved = self.last != uv || self.level != z;
         self.level = z;
         self.last = uv;
-        if destination != self.destination {
+        if !fading_out && destination != self.destination {
             self.destination = destination;
             self.settled = now + 0.075;
         }
@@ -449,63 +480,97 @@ impl Streets {
         self.failed.retain(|_, until| *until > now);
         let tiles = visible(uv, view, z, focus);
         let visible_ids: HashSet<_> = tiles.iter().map(|(tile, _)| *tile).collect();
-        // A download can still be in flight after a pan away and back.
-        let network = self.network.0.lock().unwrap();
-        self.missing
-            .retain(|tile| visible_ids.contains(tile) || network.active.contains(tile));
-        drop(network);
-        self.disk.schedule(
-            ctx,
-            tiles
-                .iter()
-                .map(|v| v.0)
-                .filter(|id| !self.textures.contains_key(id) && !self.missing.contains(id)),
-            None,
-            &self.tx,
-        );
-        // Only request visible tiles that will also be visible when the current
-        // gesture ends. Never download intermediate levels during a fast zoom.
-        let ready = now >= self.settled && level(destination, view, ctx.pixels_per_point()) == z;
-        let target = (ready && destination != uv).then(|| visible(destination, view, z, focus));
         let mut unavailable = false;
         let mut waiting = false;
-        let mut refresh = false;
-        let mut requests = Vec::new();
-        for &(tile, _) in &tiles {
-            let current = self.textures.get(&tile);
-            let failed = self.failed.contains_key(&tile);
-            if current.is_none() {
-                unavailable |= failed;
-                waiting |= !failed;
+        if !fading_out {
+            // A download can still be in flight after a pan away and back.
+            let network = self.network.0.lock().unwrap();
+            self.missing
+                .retain(|tile| visible_ids.contains(tile) || network.active.contains(tile));
+            drop(network);
+            self.disk.schedule(
+                ctx,
+                tiles
+                    .iter()
+                    .map(|v| v.0)
+                    .filter(|id| !self.textures.contains_key(id) && !self.missing.contains(id)),
+                None,
+                &self.tx,
+            );
+            // Only request visible tiles that will also be visible when the current
+            // gesture ends. Never download intermediate levels during a fast zoom.
+            let ready =
+                now >= self.settled && level(destination, view, ctx.pixels_per_point()) == z;
+            let target = (ready && destination != uv).then(|| visible(destination, view, z, focus));
+
+            let mut refresh = false;
+            let mut requests = Vec::new();
+            for &(tile, _) in &tiles {
+                let current = self.textures.get(&tile);
+                let failed = self.failed.contains_key(&tile);
+                if current.is_none() {
+                    unavailable |= failed;
+                    waiting |= !failed;
+                }
+                let needs_fetch =
+                    !failed && (self.missing.contains(&tile) || current.is_some_and(|t| t.stale));
+                refresh |= needs_fetch;
+                if ready
+                    && needs_fetch
+                    && target
+                        .as_ref()
+                        .is_none_or(|list| list.iter().any(|(id, _)| *id == tile))
+                {
+                    requests.push(tile);
+                }
             }
-            let needs_fetch =
-                !failed && (self.missing.contains(&tile) || current.is_some_and(|t| t.stale));
-            refresh |= needs_fetch;
-            if ready
-                && needs_fetch
-                && target
-                    .as_ref()
-                    .is_none_or(|list| list.iter().any(|(id, _)| *id == tile))
-            {
-                requests.push(tile);
+            self.network
+                .schedule(ctx, requests.into_iter(), Some(&self.agent), &self.tx);
+            if refresh && now < self.settled {
+                ctx.request_repaint_after(Duration::from_secs_f64(self.settled - now));
             }
-        }
-        self.network
-            .schedule(ctx, requests.into_iter(), Some(&self.agent), &self.tx);
-        if refresh && now < self.settled {
-            ctx.request_repaint_after(Duration::from_secs_f64(self.settled - now));
         }
         let mut backdrop =
             changed.then(|| image::RgbImage::from_pixel(180, 112, image::Rgb([18, 24, 32])));
         // Keep a continuous background under freshly arrived tiles as they fade in.
         if uv.width() <= 1. / 32. {
-            p.rect_filled(view, 0, Color32::from_rgb(22, 29, 38));
+            p.rect_filled(view, 0, tone().paper);
         }
+        let ratio = ctx.pixels_per_point();
+        // Snap the entire tile grid together, never each edge independently.
+        // Offsetting by a fraction of a pixel keeps linear filtering from
+        // averaging neighbouring glyph pixels on a native-resolution tile.
+        let grid = tiles
+            .iter()
+            .find(|(_, rect)| rect.contains(view.center()))
+            .and_then(|(id, rect)| {
+                ((rect.width() * ratio - 256.).abs() < 0.25).then(|| {
+                    let offset = interface::origin(ctx);
+                    (
+                        *id,
+                        ((rect.min.to_vec2() + offset) * ratio).round() - offset * ratio,
+                    )
+                })
+            });
         for (tile, b) in tiles {
-            let fade = self
-                .textures
-                .get(&tile)
-                .map_or(0., |tex| ((now - tex.loaded) / 0.15).clamp(0., 1.) as f32);
+            let b = if let Some((origin, start)) = grid {
+                let delta = vec2(
+                    tile.x as f32 - origin.x as f32,
+                    tile.y as f32 - origin.y as f32,
+                );
+                Rect::from_min_size(
+                    ((start + delta * 256.) / ratio).to_pos2(),
+                    Vec2::splat(256. / ratio),
+                )
+            } else {
+                b
+            };
+            // Newly downloaded tiles can arrive after the layer transition finished.
+            let fade = self.textures.get(&tile).map_or(0., |tex| {
+                let duration =
+                    interface::duration(if uv.width() > 1. / 8. { 0.36 } else { 0.15 }) as f64;
+                ((now - tex.loaded) / duration).clamp(0., 1.) as f32
+            });
             if fade < 1. {
                 // Preserve the previous level underneath until all new pixels are opaque.
                 let mut key = tile;
@@ -521,9 +586,20 @@ impl Streets {
                     }
                 }
                 if !fallback && uv.width() <= 1. / 32. {
-                    let pulse = (now as f32 * 3. - b.center().x / 240.).sin();
+                    let pulse = (interface::travel(
+                        now as f32 * 3. * interface::speed() - b.center().x / 240.,
+                    ))
+                    .sin();
                     let v = (22. + pulse * 3.) as u8;
-                    p.rect_filled(b, 0, Color32::from_rgb(v, v + 7, v + 16));
+                    p.rect_filled(
+                        b,
+                        0,
+                        if tone().light {
+                            tone().grid
+                        } else {
+                            Color32::from_rgb(v, v + 7, v + 16)
+                        },
+                    );
                     p.rect_stroke(b.shrink(0.5), 0, (1., white(8)), StrokeKind::Inside);
                 }
                 // On zoom-out, use the more detailed children already in memory.
@@ -587,21 +663,30 @@ impl Streets {
                 self.blur = Some(ctx.load_texture("glass", img, TextureOptions::LINEAR));
             }
         }
-        if waiting || unavailable {
+        if let Some(((waiting, unavailable), alpha)) = motion::popup(
+            ctx,
+            Id::new("street-status"),
+            (waiting || unavailable).then_some((waiting, unavailable)),
+            0.18,
+            0.16,
+        ) {
+            let mut p = p.clone();
+            p.multiply_opacity(alpha);
             let msg = if unavailable {
                 "Street tiles unavailable · retrying"
             } else {
                 "Loading streets…"
             };
             let rect = r(153., 87., if unavailable { 235. } else { 154. }, 30.);
-            p.rect_filled(rect, 10, BG);
-            center(p, rect.center(), msg, 12., MID);
-            if waiting {
-                let dx = (rect.width() - 50.) * (0.5 + 0.5 * (now as f32 * 4.).sin());
+            p.rect_filled(rect, 10, tone().surface);
+            center(&p, rect.center(), msg, 12., tone().mute);
+            if waiting && !interface::options().reduced {
+                let dx = (rect.width() - 50.)
+                    * (0.5 + 0.5 * (now as f32 * 4. * interface::speed()).sin());
                 p.rect_filled(
                     r(rect.left() + 10. + dx, rect.bottom() - 2., 30., 2.),
                     1,
-                    GOLD,
+                    tone().a,
                 );
             }
             ctx.request_repaint_after(Duration::from_millis(if waiting { 90 } else { 5000 }));
@@ -638,6 +723,7 @@ mod tests {
                         view,
                         target,
                         focus,
+                        false,
                     );
                 },
             );
@@ -678,10 +764,10 @@ mod tests {
             y: 14,
         };
         assert_eq!(tile.crop(11), r(0.5, 0., 0.5, 0.5));
-        let image = Prepared::new(ColorImage::new([256, 256], GOLD));
+        let image = Prepared::new(ColorImage::new([256, 256], tone().a));
         assert_eq!(
             image.thumbnail.get_pixel(0, 0).0,
-            [GOLD.r(), GOLD.g(), GOLD.b()]
+            [tone().a.r(), tone().a.g(), tone().a.b()]
         );
         layer
             .tx

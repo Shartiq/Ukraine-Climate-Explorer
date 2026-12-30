@@ -1,0 +1,56 @@
+name: UCE Atlas Windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Test and package Windows x64
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Select stable Rust MSVC
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --no-self-update
+          if ($LASTEXITCODE) { throw 'Rust installation failed' }
+          rustup override set stable-x86_64-pc-windows-msvc
+
+      - name: Run application and parity tests
+        run: cargo test --locked --release --config installer/static.toml --target x86_64-pc-windows-msvc
+
+      - name: Build installer and SHA-256 checksum
+        run: ./installer/build.ps1
+
+      - name: Test install, upgrade, repair, downgrade protection and uninstall
+        run: ./installer/test.ps1
+
+      - name: Upload Windows installer and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: UCE-Atlas-Windows-x64
+          path: |
+            dist/UCE-Atlas-*-Windows-x64-Setup.exe
+            dist/UCE-Atlas-*-Windows-x64-Setup.exe.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

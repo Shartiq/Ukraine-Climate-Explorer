@@ -1,7 +1,7 @@
 use super::*;
 use std::{fmt::Write, fs, path::PathBuf};
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
-struct Item {
+pub(super) struct Item {
     page: Page,
     q: Query,
     location: bool,
@@ -26,18 +26,20 @@ impl Item {
             return a;
         }
         if self.page == Page::Trends {
-            return format!("{a} — {} trends", METRICS[self.metric]);
+            return format!("{a} — {}", tr(&format!("{} trend", METRICS[self.metric])));
         }
         if let Some(b) = self.q.comparison {
             format!(
-                "{a} vs {} — Climate Comparison",
-                self.addresses[1].clone().unwrap_or_else(|| b.display())
+                "{a} {} {} — {}",
+                tr("vs"),
+                self.addresses[1].clone().unwrap_or_else(|| b.display()),
+                tr("Climate Comparison")
             )
         } else {
-            format!("{a} — Climate study")
+            format!("{a} — {}", tr("Climate study"))
         }
     }
-    fn valid(&self) -> bool {
+    pub(super) fn valid(&self) -> bool {
         self.q.primary.valid()
             && self.q.comparison.is_none_or(Location::valid)
             && self.q.start <= self.q.end
@@ -53,22 +55,26 @@ pub(super) fn dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("Ukraine Climate Explorer")
+        .join("UCE Atlas")
 }
 #[derive(Default)]
 pub struct Library {
-    items: Vec<Item>,
+    pub(super) items: Vec<Item>,
     tab: usize,
     search: String,
     filter: usize,
     oldest: bool,
     list: bool,
-    readonly: bool,
+    pub(super) readonly: bool,
 }
 impl Library {
+    pub(super) fn counts(&self) -> (usize, usize) {
+        let locations = self.items.iter().filter(|i| i.location).count();
+        (self.items.len() - locations, locations)
+    }
     pub fn load() -> Self {
         let path = dir().join("saved.json");
-        if !path.exists() {
+        if matches!(path.try_exists(), Ok(false)) {
             return Self::default();
         }
         match fs::read(path)
@@ -85,14 +91,17 @@ impl Library {
             },
         }
     }
-    fn store(&self) -> Result<(), String> {
+    fn store(&self, retry: Option<Retry>) -> Result<(), Notice> {
         if self.readonly {
-            return Err("Cannot read saved.json. Existing file preserved.".into());
+            return Err(Notice::StorageError(
+                "Cannot read saved.json. Existing file preserved.".into(),
+            ));
         }
         fs::create_dir_all(dir())
-            .and_then(|_| fs::write(dir().join("saved.tmp"), serde_json::to_vec(&self.items)?))
-            .and_then(|_| fs::rename(dir().join("saved.tmp"), dir().join("saved.json")))
-            .map_err(|e| e.to_string())
+            .and_then(|_| {
+                storage::atomic(&dir().join("saved.json"), &serde_json::to_vec(&self.items)?)
+            })
+            .map_err(|e| Failure::write("Library not updated", &e, retry))
     }
 }
 impl State {
@@ -111,14 +120,13 @@ impl State {
         let path = match choose(&suggested) {
             Ok(Some(path)) => path,
             Ok(None) => return,
-            Err(error) => {
-                self.message = Some(Notice::Error(error));
+            Err(_) => {
+                self.message = Some(Failure::dialog());
                 return;
             }
         };
-        let mut csv = String::from(
-            "City,Latitude,Longitude,Date,T2M_C,Precip_mm,Wind_m_s,Solar_kWh_m2,Humidity_pct\n",
-        );
+        let u = units::current();
+        let mut csv = u.csv_header();
         let mut rows = 0;
         for (idx, city) in report.cities.iter().enumerate() {
             let place = if idx == 0 {
@@ -134,7 +142,7 @@ impl State {
                     .unwrap_or_else(|| place.display());
                 format!("\"{}\"", address.replace('"', "\"\""))
             } else {
-                city.name.to_owned()
+                place.display()
             };
             for (i, (day, _)) in city.daily.iter().enumerate() {
                 if trend && !(self.trends.years[0]..=self.trends.years[1]).contains(&day.year()) {
@@ -144,21 +152,21 @@ impl State {
                 for k in 0..5 {
                     csv.push(',');
                     if let Some(v) = city.series(k)[i].1 {
-                        let _ = write!(csv, "{v}");
+                        csv.push_str(&u.csv_value(k, v));
                     }
                 }
                 csv.push('\n');
                 rows += 1;
             }
         }
-        self.message = Some(match fs::write(&path, csv) {
+        self.message = Some(match storage::atomic(&path, csv.as_bytes()) {
             Ok(()) => Notice::Exported {
                 path,
                 rows,
                 copied: false,
                 folder_error: false,
             },
-            Err(e) => Notice::Error(format!("Could not save the CSV file. {e}")),
+            Err(e) => Failure::write("Could not save the CSV file.", &e, Some(Retry::Export)),
         });
     }
     pub fn save(&mut self, location: bool) {
@@ -233,7 +241,7 @@ impl State {
             },
         );
         self.library.tab = usize::from(location);
-        self.message = Some(match self.library.store() {
+        self.message = Some(match self.library.store(Some(Retry::Save(location))) {
             Ok(()) => Notice::Info(if location {
                 "Location saved"
             } else {
@@ -241,7 +249,7 @@ impl State {
             }),
             Err(e) => {
                 self.library.items.remove(0);
-                Notice::Error(e)
+                e
             }
         });
     }
@@ -265,6 +273,7 @@ impl State {
         self.compact = false;
         self.page = item.page;
         self.location = true;
+        self.atlas.restore_view = None;
         self.camera.reset(false);
         if item.location {
             self.page = Page::Explore;
@@ -317,30 +326,150 @@ impl State {
         let p = &c.p;
         let (dx, dy) = extra(ui);
         let mut fx = Motion::new(self, p);
+        if self.atlas.enabled {
+            fx.header(self);
+            let l = &mut self.library;
+            let n = l.items.iter().filter(|i| i.location).count();
+            text(p, 138., 49., "Saved", 30., tone().ink);
+            if l.tab == 0 && self.pending.is_none() {
+                let right = 1051. + dx;
+                atlas::end(
+                    p,
+                    right - 180.,
+                    46.,
+                    "Replace the current selection with the Kyiv and Lviv example for 2025.",
+                    13.,
+                    tone().mute,
+                );
+                if c.button(
+                    ui,
+                    r(right - 164., 26., 164., 40.),
+                    Some(1),
+                    "Open demo",
+                    Kind::Normal,
+                ) {
+                    self.demo();
+                    return;
+                }
+            }
+            for (i, title) in [
+                format!("{}   {}", tr("Studies"), l.items.len() - n),
+                format!("{}   {n}", tr("Locations")),
+            ]
+            .iter()
+            .enumerate()
+            {
+                if atlas::tab(
+                    ui,
+                    c,
+                    r(
+                        138. + if locale::uk() { 155. } else { 110. } * i as f32,
+                        92.,
+                        if locale::uk() {
+                            130.
+                        } else if i == 0 {
+                            78.
+                        } else {
+                            100.
+                        },
+                        54.,
+                    ),
+                    None,
+                    title,
+                    l.tab == i,
+                ) {
+                    l.tab = i;
+                    l.filter = 0;
+                    l.search.clear();
+                }
+            }
+            if [l.items.len() - n, n][l.tab] == 0 {
+                let mid = pos2(768. + dx * 0.5, 440. + dy * 0.5);
+                fx.panel(40., vec2(0., 5.));
+                p.image(
+                    c.art.illustration(p.ctx()),
+                    Rect::from_center_size(mid - vec2(0., 60.), vec2(1160., 337.)),
+                    r(0., 0., 1., 1.),
+                    Color32::WHITE,
+                );
+                fx.item(100.);
+                center(
+                    p,
+                    mid + vec2(0., 130.),
+                    if l.readonly {
+                        "Unable to read saved studies"
+                    } else if l.tab == 1 {
+                        "Save your first location"
+                    } else {
+                        "Save your first study"
+                    },
+                    27.,
+                    tone().ink,
+                );
+                center(
+                    p,
+                    mid + vec2(0., 172.),
+                    if l.tab == 1 {
+                        "Choose a point in Explore and use the bookmark to keep it here."
+                    } else {
+                        "Bookmark a comparison or a climate trend to keep it here."
+                    },
+                    14.,
+                    tone().mute,
+                );
+                if c.button(
+                    ui,
+                    Rect::from_center_size(mid + vec2(0., 224.), vec2(184., 42.)),
+                    Some(if l.tab == 1 { 10 } else { 1 }),
+                    if l.tab == 1 {
+                        "Choose on map"
+                    } else {
+                        "Compare locations"
+                    },
+                    Kind::Gold,
+                ) {
+                    self.page = if l.tab == 1 {
+                        Page::Explore
+                    } else {
+                        Page::Analyze
+                    };
+                }
+                return;
+            }
+        }
         fx.panel(0., vec2(0., -7.));
-        c.glass(r(149., 32., 1259. + dx, 836. + dy));
+        if !self.atlas.enabled {
+            c.glass(r(149., 32., 1259. + dx, 836. + dy));
+        }
         let l = &mut self.library;
-        let n = l.items.iter().filter(|i| i.location).count();
-        text(p, 170., 69., "Saved", 24., FG);
-        mono(
-            p,
-            170.,
-            96.,
-            format!(
-                "{} {}  ·  {n} {}",
-                l.items.len() - n,
-                if l.items.len() - n == 1 {
-                    "study"
-                } else {
-                    "studies"
-                },
-                if n == 1 { "location" } else { "locations" }
-            ),
-            DIM,
-        );
+        if !self.atlas.enabled {
+            let n = l.items.iter().filter(|i| i.location).count();
+            text(p, 170., 69., "Saved", 24., tone().ink);
+            mono(
+                p,
+                170.,
+                96.,
+                format!(
+                    "{} {}  ·  {n} {}",
+                    l.items.len() - n,
+                    if l.items.len() - n == 1 {
+                        "study"
+                    } else {
+                        "studies"
+                    },
+                    if n == 1 { "location" } else { "locations" }
+                ),
+                tone().soft,
+            );
+        }
         fx.item(55.);
-        let b = r(1067. + dx, 58., 320., 40.);
-        p.rect(b, 12, white(15), (1., white(33)), StrokeKind::Inside);
+        let b = r(
+            1067. + dx,
+            if self.atlas.enabled { 26. } else { 58. },
+            320.,
+            40.,
+        );
+        let background = p.add(Shape::Noop);
         let search = ui.put(
             b,
             TextEdit::singleline(&mut l.search)
@@ -354,34 +483,29 @@ impl State {
                 })
                 .vertical_align(Align::Center)
                 .desired_width(f32::INFINITY)
-                .hint_text(RichText::new("Search studies and locations").color(MID))
+                .hint_text(RichText::new(tr("Search studies and locations")).color(tone().mute))
                 .font(font(13.)),
         );
-        let focus =
-            ui.ctx()
-                .animate_bool_with_time(search.id.with("focus"), search.has_focus(), 0.18);
-        let hover = ui
-            .ctx()
-            .animate_bool_with_time(search.id.with("over"), search.hovered(), 0.16);
-        p.rect_stroke(
-            b,
-            12,
-            (1., GOLD.gamma_multiply(0.54 * focus + 0.12 * hover)),
-            StrokeKind::Inside,
-        );
+        p.set(background, control(p, b, &search, Kind::Normal, false).0);
         c.icon(
             5,
             b.left_center() + vec2(21., 0.),
             18.,
-            FG.lerp_to_gamma(GOLD, focus),
+            if search.has_focus() {
+                tone().tab
+            } else {
+                tone().mute
+            },
         );
-        let tabs = ["Saved Studies", "Saved Locations"];
-        if ui.input(|i| i.time) == self.entered {
-            // Saving a study or location can change the selected tab while away.
-            reset_segments(ui, &tabs, l.tab);
+        if !self.atlas.enabled {
+            let tabs = ["Saved Studies", "Saved Locations"];
+            if ui.input(|i| i.time) == self.entered {
+                // Saving a study or location can change the selected tab while away.
+                reset_segments(ui, &tabs, l.tab);
+            }
+            fx.panel(55., Vec2::ZERO);
+            segments(ui, r(170., 119., 300., 40.), &tabs, &mut l.tab);
         }
-        fx.panel(55., Vec2::ZERO);
-        segments(ui, r(170., 119., 300., 40.), &tabs, &mut l.tab);
         // Later toolbar buttons must not move the switch's scale pivot.
         fx.finish();
         let locations = l.tab == 1;
@@ -391,7 +515,12 @@ impl State {
                     fx.item(60. + i as f32 * 40.);
                     if c.button(
                         ui,
-                        r(486. + 103. * i as f32, 123., 98., 32.),
+                        r(
+                            486. + if locale::uk() { 137. } else { 103. } * i as f32,
+                            if self.atlas.enabled { 103. } else { 123. },
+                            if locale::uk() { 132. } else { 98. },
+                            32.,
+                        ),
                         Some([17, 0, 1, 2][i]),
                         title,
                         if l.filter == i {
@@ -407,7 +536,12 @@ impl State {
             fx.item(145.);
             if c.button(
                 ui,
-                r(1111. + dx, 119., 176., 40.),
+                r(
+                    1111. + dx,
+                    if self.atlas.enabled { 98. } else { 119. },
+                    176.,
+                    40.,
+                ),
                 Some(9),
                 if l.oldest {
                     "Oldest first"
@@ -421,7 +555,12 @@ impl State {
             for i in 0..2 {
                 if c.button(
                     ui,
-                    r(1303. + dx + 44. * i as f32, 119., 40., 40.),
+                    r(
+                        1303. + dx + 44. * i as f32,
+                        if self.atlas.enabled { 98. } else { 119. },
+                        40.,
+                        40.,
+                    ),
                     Some([18, 4][i]),
                     "",
                     if l.list == (i == 1) {
@@ -434,6 +573,7 @@ impl State {
                 }
             }
         }
+        let search = l.search.to_lowercase();
         let mut ids: Vec<_> = l
             .items
             .iter()
@@ -444,9 +584,16 @@ impl State {
                         || l.filter == 0
                         || a.page
                             == [Page::Saved, Page::Explore, Page::Analyze, Page::Trends][l.filter])
-                    && format!("{} {}", a.name(), a.q.primary.display())
-                        .to_lowercase()
-                        .contains(&l.search.to_lowercase())
+                    && (a.name().to_lowercase().contains(&search)
+                        || [Some(a.q.primary), a.q.comparison]
+                            .into_iter()
+                            .flatten()
+                            .any(|place| match place {
+                                Location::City(i) => [CITIES[i].0, data::LABELS[i]]
+                                    .iter()
+                                    .any(|name| name.to_lowercase().contains(&search)),
+                                _ => place.display().contains(&search),
+                            }))
             })
             .map(|(i, _)| i)
             .collect();
@@ -475,7 +622,7 @@ impl State {
                     "No saved studies yet"
                 },
                 20.,
-                FG,
+                tone().ink,
             );
             center(
                 p,
@@ -486,7 +633,7 @@ impl State {
                     "Explore climate data and save your first study."
                 },
                 13.,
-                MID,
+                tone().mute,
             );
             if c.button(
                 ui,
@@ -519,7 +666,8 @@ impl State {
                 } else {
                     274.
                 };
-                let w = (1233. + dx) / cols as f32 - 16.;
+                let gap = 16. + interface::density() * 8.;
+                let w = (1233. + dx) / cols as f32 - gap;
                 let origin = ui.cursor().min;
                 let p = ui.painter().clone();
                 let cc = Canvas {
@@ -529,26 +677,26 @@ impl State {
                     uv: None,
                 };
                 let count = ids.len() + usize::from(locations && !l.list);
-                ui.set_min_height(count.div_ceil(cols) as f32 * (h + 16.));
+                ui.set_min_height(count.div_ceil(cols) as f32 * (h + gap));
                 if count > ids.len() {
-                    let x = origin.x + (ids.len() % cols) as f32 * (w + 16.);
-                    let y = origin.y + (ids.len() / cols) as f32 * (h + 16.);
+                    let x = origin.x + (ids.len() % cols) as f32 * (w + gap);
+                    let y = origin.y + (ids.len() / cols) as f32 * (h + gap);
                     let b = r(x, y, w, h);
                     p.rect_stroke(b, 12, (1., white(32)), StrokeKind::Inside);
-                    cc.icon(10, b.center() - vec2(0., 48.), 24., MID);
+                    cc.icon(10, b.center() - vec2(0., 48.), 24., tone().mute);
                     center(
                         &p,
                         b.center() - vec2(0., 14.),
                         "Save another point",
                         16.,
-                        FG,
+                        tone().ink,
                     );
                     center(
                         &p,
                         b.center() + vec2(0., 14.),
                         "Pick a point on the map in Explore.",
                         12.,
-                        MID,
+                        tone().mute,
                     );
                     if cc.button(
                         ui,
@@ -562,8 +710,8 @@ impl State {
                 }
                 for (k, &id) in ids.iter().enumerate() {
                     let a = &l.items[id];
-                    let x = origin.x + (k % cols) as f32 * (w + 16.);
-                    let y = origin.y + (k / cols) as f32 * (h + 16.);
+                    let x = origin.x + (k % cols) as f32 * (w + gap);
+                    let y = origin.y + (k / cols) as f32 * (h + gap);
                     if !ui.is_rect_visible(r(x, y, w, h)) {
                         continue;
                     }
@@ -583,15 +731,17 @@ impl State {
                         },
                     );
                     fx.item(52.);
-                    p.rect_filled(b, 9, BG);
+                    p.rect_filled(b, 9, tone().surface);
                     if locations {
                         let mid = map::location_uv(a.q.primary);
                         let size = vec2(0.23, 0.23 * 1.6 * b.height() / b.width());
                         let min =
                             (mid - size / 2.).clamp(Pos2::ZERO, pos2(1. - size.x, 1. - size.y));
                         p.add(
-                            epaint::RectShape::filled(b, 9, Color32::WHITE)
-                                .with_texture(c.art.map.id(), Rect::from_min_size(min, size)),
+                            epaint::RectShape::filled(b, 9, Color32::WHITE).with_texture(
+                                c.art.map(p.ctx()),
+                                map::raster(Rect::from_min_size(min, size)),
+                            ),
                         );
                         explore::pin(&p, b.min + (mid - min) / size * b.size());
                     } else {
@@ -608,7 +758,7 @@ impl State {
                                 b.width(),
                             );
                         }
-                        for (s, color) in a.preview.iter().zip(COLORS) {
+                        for (s, color) in a.preview.iter().zip(colors()) {
                             let inner = b.shrink(15.);
                             let pts: Vec<Pos2> = s
                                 .iter()
@@ -631,16 +781,22 @@ impl State {
                                 Page::Trends => 2,
                                 _ => 0,
                             };
-                            cc.icon(i, pos2(x + 22., y + 154.), 15., FG);
+                            cc.icon(i, pos2(x + 22., y + 154.), 15., tone().ink);
                             text(
                                 &p,
                                 x + 36.,
                                 y + 154.,
                                 ["Explore", "Compare", "Trends"][i],
                                 12.,
-                                GOLD,
+                                tone().a,
                             );
-                            right(&p, x + w - 13., y + 154., format!("Saved {}", a.date), DIM);
+                            right(
+                                &p,
+                                x + w - 13.,
+                                y + 154.,
+                                format!("{} {}", tr("Saved on"), locale::stored_date(&a.date)),
+                                tone().soft,
+                            );
                         }
                     }
                     fx.item(135.);
@@ -652,7 +808,7 @@ impl State {
                         top,
                         address::fit(&p, &a.name(), 16., if l.list { w - 485. } else { w - 27. }),
                         16.,
-                        FG,
+                        tone().ink,
                     );
                     let (_, lat, lon) = a.q.primary.info();
                     mono(
@@ -660,16 +816,23 @@ impl State {
                         left,
                         top + 26.,
                         if locations {
-                            format!("{lat:.6}° N, {lon:.6}° E")
+                            locale::coords(lat, lon, 6)
                         } else if a.page == Page::Trends {
                             format!(
                                 "{} – {}   ·   {}",
-                                a.years[0], a.years[1], METRICS[a.metric]
+                                a.years[0],
+                                a.years[1],
+                                tr(METRICS[a.metric])
                             )
                         } else {
-                            format!("{} – {}   ·   {}", a.q.start, a.q.end, METRICS[a.metric])
+                            format!(
+                                "{} – {}   ·   {}",
+                                locale::date(a.q.start),
+                                locale::date(a.q.end),
+                                tr(METRICS[a.metric])
+                            )
                         },
-                        MID,
+                        tone().mute,
                     );
                     fx.item(215.);
                     if cc.button(
@@ -677,7 +840,13 @@ impl State {
                         r(
                             if l.list { x + w - 236. } else { left },
                             y + h - 45.,
-                            if locations { 158. } else { 78. },
+                            if locations {
+                                if locale::uk() { 185. } else { 158. }
+                            } else if locale::uk() {
+                                110.
+                            } else {
+                                78.
+                            },
                             32.,
                         ),
                         Some(24),
@@ -699,9 +868,9 @@ impl State {
             });
         if let Some(i) = remove {
             let old = l.items.remove(i);
-            if let Err(e) = l.store() {
+            if let Err(e) = l.store(None) {
                 l.items.insert(i, old);
-                self.message = Some(Notice::Error(e));
+                self.message = Some(e);
             }
         }
         if let Some(item) = open {
@@ -736,9 +905,21 @@ mod tests {
         assert!(state.message.is_none());
         assert!(dir.read_dir().unwrap().next().is_none());
         state.export(|_| Err("Dialog error".into()));
-        assert!(matches!(state.message.take(), Some(Notice::Error(_))));
+        assert!(matches!(
+            state.message.take(),
+            Some(Notice::Error(Failure {
+                retry: Some(Retry::Export),
+                ..
+            }))
+        ));
         state.export(|_| Ok(Some(dir.join("missing").join("no.csv"))));
-        assert!(matches!(state.message.take(), Some(Notice::Error(_))));
+        assert!(matches!(
+            state.message.take(),
+            Some(Notice::Error(Failure {
+                retry: Some(Retry::Export),
+                ..
+            }))
+        ));
         state.export(|_| Ok(Some(file.clone())));
         assert!(
             matches!(state.message.take(), Some(Notice::Exported{path,rows:730,..}) if path == file)
@@ -749,6 +930,29 @@ mod tests {
         state.export(|_| Ok(None));
         assert!(state.message.is_none());
         assert_eq!(fs::read_to_string(&file).unwrap(), data);
+        let u = units::Units::IMPERIAL;
+        locale::set(locale::Preferences {
+            language: 1,
+            units: u,
+            ..Default::default()
+        });
+        state.export(|_| Ok(Some(file.clone())));
+        let converted = fs::read_to_string(&file).unwrap();
+        assert_eq!(converted.lines().count(), 731);
+        assert!(converted.starts_with(&u.csv_header()));
+        for (original, display) in data.lines().skip(1).zip(converted.lines().skip(1)) {
+            let before: Vec<_> = original.split(',').collect();
+            let after: Vec<_> = display.split(',').collect();
+            assert_eq!(before[..4], after[..4]);
+            for m in 0..5 {
+                if let Ok(v) = before[m + 4].parse::<f64>() {
+                    assert!((u.value(m, v) - after[m + 4].parse::<f64>().unwrap()).abs() < 1e-7);
+                } else {
+                    assert!(after[m + 4].is_empty());
+                }
+            }
+        }
+        locale::boot();
         state.page = Page::Trends;
         let report = data::archived_trend();
         state.trends.city = Some(report.query.primary);
@@ -761,6 +965,22 @@ mod tests {
         let data = fs::read_to_string(&file).unwrap();
         assert_eq!(data.lines().count(), 367);
         assert!(data.lines().skip(1).all(|row| row.contains(",2024-")));
+        locale::set(locale::Preferences {
+            language: 2,
+            ..Default::default()
+        });
+        state.page = Page::Analyze;
+        state.export(|_| Ok(Some(file.clone())));
+        let translated = fs::read_to_string(&file).unwrap();
+        assert!(translated.starts_with("\u{feff}Місце,Широта,Довгота,Дата,"));
+        assert!(translated.contains("Львів,") && translated.contains("Київ,"));
+        assert!(
+            translated
+                .lines()
+                .skip(1)
+                .all(|row| row.split(',').count() == 9 && row.contains(",2025-"))
+        );
+        locale::boot();
         fs::remove_file(file).unwrap();
         fs::remove_dir(dir).unwrap();
     }

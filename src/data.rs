@@ -155,15 +155,13 @@ impl Location {
             Self::Point { lat, lon } => ("Point A", lat as f64 / 1e6, lon as f64 / 1e6),
         }
     }
-    pub fn name(self) -> &'static str {
-        self.info().0
-    }
     pub fn display(self) -> String {
-        let (n, lat, lon) = self.info();
-        if self.custom() {
-            format!("{lat:.5}° N · {lon:.5}° E")
-        } else {
-            n.into()
+        match self {
+            Self::City(i) => crate::locale::city(i).into(),
+            Self::Point { .. } => {
+                let (_, lat, lon) = self.info();
+                crate::locale::coords(lat, lon, 5)
+            }
         }
     }
     pub fn custom(self) -> bool {
@@ -265,7 +263,48 @@ fn parse(body: &str, q: Query) -> Result<Vec<(String, Option<f64>)>, String> {
     Ok(readings)
 }
 
-fn fetch(city: Location, q: Query) -> Result<String, String> {
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Problem {
+    Connection,
+    Timeout,
+    Http(u16),
+    InvalidResponse,
+    Empty,
+    InvalidDates,
+    InvalidLocation,
+    Interrupted,
+}
+
+impl Problem {
+    fn io(e: &std::io::Error) -> Self {
+        match e.kind() {
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => Self::Timeout,
+            std::io::ErrorKind::InvalidData => Self::InvalidResponse,
+            _ => Self::Connection,
+        }
+    }
+    fn request(e: ureq::Error) -> Self {
+        use std::error::Error;
+        match e {
+            ureq::Error::Status(code, _) => Self::Http(code),
+            ureq::Error::Transport(t) => {
+                let mut cause = t.source();
+                while let Some(err) = cause {
+                    if let Some(io) = err.downcast_ref::<std::io::Error>() {
+                        return Self::io(io);
+                    }
+                    cause = err.source();
+                }
+                Self::Connection
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct LoadError(pub Option<Location>, pub Problem);
+
+fn fetch(city: Location, q: Query) -> Result<String, Problem> {
     let (_, lat, lon) = city.info();
     let url = format!(
         "https://power.larc.nasa.gov/api/temporal/daily/point?parameters=T2M,PRECTOTCORR,WS2M,ALLSKY_SFC_SW_DWN,RH2M&community=RE&longitude={lon}&latitude={lat}&start={}&end={}&format=JSON",
@@ -275,12 +314,9 @@ fn fetch(city: Location, q: Query) -> Result<String, String> {
     ureq::get(&url)
         .timeout(Duration::from_secs(60))
         .call()
-        .map_err(|e| match e {
-            ureq::Error::Status(code, _) => format!("NASA POWER returned HTTP {code}"),
-            ureq::Error::Transport(t) => t.to_string(),
-        })?
+        .map_err(Problem::request)?
         .into_string()
-        .map_err(|e| e.to_string())
+        .map_err(|e| Problem::io(&e))
 }
 
 fn city_data(city: Location, q: Query, body: &str) -> Result<CityData, String> {
@@ -341,27 +377,43 @@ fn city_data(city: Location, q: Query, body: &str) -> Result<CityData, String> {
 }
 
 impl Query {
-    pub fn load(self) -> Result<Report, String> {
-        self.build(fetch)
+    pub fn load(self) -> Result<Report, LoadError> {
+        self.build(|loc, q| {
+            // Bundled NASA POWER snapshots match these exact location-period pairs.
+            if q.start.to_string() == "2025-01-01" && q.end.to_string() == "2025-12-31" {
+                match loc {
+                    Location::City(0) => return Ok(include_str!("../assets/kyiv.json").into()),
+                    Location::City(1) => return Ok(include_str!("../assets/lviv.json").into()),
+                    _ => {}
+                }
+            }
+            if loc == Location::City(1)
+                && q.start.to_string() == "1991-01-01"
+                && q.end.to_string() == "2025-12-31"
+            {
+                return Ok(include_str!("../assets/trend.json").into());
+            }
+            fetch(loc, q)
+        })
     }
     pub(crate) fn build(
         self,
-        source: impl Fn(Location, Query) -> Result<String, String>,
-    ) -> Result<Report, String> {
+        source: impl Fn(Location, Query) -> Result<String, Problem>,
+    ) -> Result<Report, LoadError> {
         if self.start > self.end {
-            return Err("Start date must be on or before end date.".into());
+            return Err(LoadError(None, Problem::InvalidDates));
         }
         let load = |i: Location| {
             source(i, self)
-                .and_then(|body| city_data(i, self, &body))
-                .map_err(|e| format!("{}: {e}", i.display()))
+                .and_then(|body| city_data(i, self, &body).map_err(|_| Problem::InvalidResponse))
+                .map_err(|e| LoadError(Some(i), e))
         };
         if !self.primary.in_ukraine() || self.comparison.is_some_and(|v| !v.in_ukraine()) {
-            return Err("Invalid location".into());
+            return Err(LoadError(None, Problem::InvalidLocation));
         }
         let first = load(self.primary)?;
         if first.stats.is_none() {
-            return Err(format!("{}: No data for the selected period.", first.name));
+            return Err(LoadError(Some(self.primary), Problem::Empty));
         }
         let mut cities = vec![first];
         let mut difference = vec![];
@@ -442,6 +494,16 @@ mod tests {
         r#"{"properties":{"parameter":{"T2M":{"20240101":-1,"20240102":-999,"20240104":3}}}}"#;
     const B: &str = r#"{"properties":{"parameter":{"T2M":{"20240101":2,"20240102":null,"20240103":4,"20240104":1}}}}"#;
     #[test]
+    fn daily_means_exclude_missing_days_and_zero_is_not_below_freezing() {
+        let raw = r#"{"properties":{"parameter":{"T2M":{"20240101":0,"20240102":-999,"20240103":-1.2,"20240104":2.4}}}}"#;
+        let city = city_data(Location::City(0), query(), raw).unwrap();
+        let stats = city.stats.unwrap();
+        assert_eq!(stats.count, 3);
+        assert_eq!(stats.freezing, 1);
+        assert_eq!(stats.min, (-1.2, "03.01.2024".into()));
+        assert_eq!(stats.max, (2.4, "04.01.2024".into()));
+    }
+    #[test]
     fn comparison() {
         let r = query()
             .build(|i, _| Ok(if i == Location::City(0) { A } else { B }.into()))
@@ -467,6 +529,29 @@ mod tests {
             .unwrap();
         assert!(r.cities[1].stats.is_none());
         assert!(r.difference.iter().all(|p| p.1.is_none()));
+    }
+    #[test]
+    fn load_distinguishes_timeout_empty_and_malformed() {
+        assert_eq!(
+            Problem::io(&std::io::ErrorKind::TimedOut.into()),
+            Problem::Timeout
+        );
+        assert_eq!(
+            Problem::io(&std::io::ErrorKind::NotConnected.into()),
+            Problem::Connection
+        );
+        for (body, expected) in [
+            (
+                r#"{"properties":{"parameter":{"T2M":{"20240101":-999}}}}"#,
+                Problem::Empty,
+            ),
+            ("{}", Problem::InvalidResponse),
+            ("not JSON", Problem::InvalidResponse),
+        ] {
+            let LoadError(place, problem) = query().build(|_, _| Ok(body.into())).err().unwrap();
+            assert_eq!(place, Some(query().primary));
+            assert_eq!(problem, expected);
+        }
     }
     #[test]
     fn rejects_invalid_data() {

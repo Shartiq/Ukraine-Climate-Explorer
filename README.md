@@ -82,7 +82,7 @@ A library of your studies and places, with chart previews, search, filters and s
 
 ## Quick start
 
-**Just want to use it?** Download `UkraineClimateExplorer.exe` from the [latest release](https://github.com/Shartiq/Ukraine-Climate-Explorer/releases/latest) and run it. There is no installer, and you do not need Rust or .NET.
+**Atlas preview builds** are available from [GitHub Actions](https://github.com/Shartiq/Ukraine-Climate-Explorer/actions/workflows/windows.yml). Open a successful run for the Atlas branch and download the `UCE-Atlas-Windows-x64` artifact for the installer and its SHA-256 checksum. Artifacts expire after 14 days. The screenshots above show the earlier release.
 
 ### Build from source
 
@@ -100,7 +100,7 @@ Cargo downloads the dependencies on the first build. To build without running:
 cargo build --release --locked
 ```
 
-The result is `target\release\UkraineClimateExplorer.exe`. Maps, fonts and icons are embedded in it, so it runs on a machine without Rust or .NET.
+The result is `target\release\UCE-Atlas.exe`. Maps, fonts and icons are embedded in it, so it runs on a machine without Rust or .NET.
 
 ### Your first minute in the app
 

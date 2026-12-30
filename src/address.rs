@@ -194,17 +194,24 @@ impl Addresses {
     }
     pub fn name(&self, place: Location) -> String {
         if !place.custom() {
-            return place.name().into();
+            return place.display();
         }
         match self.names.get(&place) {
-            Some(label) if !label.is_empty() => label.clone(),
+            Some(label) if !label.is_empty() => {
+                let clean = label.trim_start_matches(|c: char| c == ',' || c.is_whitespace());
+                if clean.is_empty() {
+                    place.display()
+                } else {
+                    clean.to_owned()
+                }
+            }
             Some(_) => place.display(),
-            None => "Finding address…".into(),
+            None => tr("Finding address…").into(),
         }
     }
     pub fn label(&self, place: Location) -> String {
         let name = self.name(place);
-        name.split(',').next().unwrap_or(&name).to_owned()
+        name.split(", ").next().unwrap_or(&name).to_owned()
     }
     pub fn submit(&mut self, query: String) {
         if self.searches.get(&query).is_some_and(Result::is_err) {
@@ -277,7 +284,7 @@ impl Addresses {
 
 // Keep the house number visible when fitting long street names.
 pub fn fit(p: &Painter, label: &str, size: f32, width: f32) -> String {
-    let fits = |s: &str| p.layout_no_wrap(s.into(), font(size), FG).size().x <= width;
+    let fits = |s: &str| p.layout_no_wrap(s.into(), font(size), tone().ink).size().x <= width;
     if fits(label) {
         return label.to_owned();
     }
@@ -324,13 +331,13 @@ impl State {
         let height = ui.available_height().min(392.);
         ui.set_width(width);
         ui.spacing_mut().item_spacing = vec2(8., 6.);
-        ui.visuals_mut().extreme_bg_color = Color32::from_rgb(16, 20, 27);
-        ui.visuals_mut().hyperlink_color = MID;
-        ui.visuals_mut().selection.stroke.color = GOLD;
+        ui.visuals_mut().extreme_bg_color = tone().paper;
+        ui.visuals_mut().hyperlink_color = tone().mute;
+        ui.visuals_mut().selection.stroke.color = tone().a;
         ui.label(
-            RichText::new("Ukraine  ·  City, village, street or house number")
+            RichText::new(tr("Ukraine  ·  City, village, street or house number"))
                 .size(12.)
-                .color(MID),
+                .color(tone().mute),
         );
         let mut submit = false;
         ui.horizontal(|ui| {
@@ -342,28 +349,15 @@ impl State {
                 TextEdit::singleline(&mut self.city_search)
                     .frame(false)
                     .margin(margin)
+                    .font(font(13.))
                     .char_limit(180)
-                    .hint_text(RichText::new("Львів, площа Ринок, 1").color(DIM)),
+                    .hint_text(RichText::new("Львів, площа Ринок, 1").color(tone().soft)),
             );
             // egui 0.31 returns the text bounds without the input padding.
             let input = field.rect + margin;
             p.set(
                 background,
-                epaint::RectShape::filled(input, 9, Color32::from_black_alpha(75)),
-            );
-            let active = ui.ctx().animate_bool_with_time(
-                field.id.with("focus"),
-                field.has_focus() || field.hovered(),
-                0.2,
-            );
-            p.rect_stroke(
-                input,
-                9,
-                (
-                    1.,
-                    white(36).lerp_to_gamma(GOLD.gamma_multiply(0.58), active),
-                ),
-                StrokeKind::Inside,
+                control(&p, input, &field, Kind::Normal, false).0,
             );
             if field.changed() {
                 self.addresses.clear();
@@ -373,14 +367,12 @@ impl State {
             }
             submit =
                 ui.is_enabled() && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            submit |= ui
-                .add_sized(
-                    [86., 38.],
-                    Button::new(RichText::new("Search").color(BG))
-                        .fill(GOLD)
-                        .corner_radius(9),
-                )
-                .clicked();
+            let (rect, res) = ui.allocate_exact_size(vec2(86., 38.), Sense::click());
+            let res = res.on_hover_cursor(CursorIcon::PointingHand);
+            let (shape, ink) = control(&p, rect, &res, Kind::Gold, false);
+            p.add(shape);
+            center(&p, rect.center(), "Search", 13., ink);
+            submit |= res.clicked();
         });
         let query = self.city_search.trim().to_lowercase();
         if submit && !query.is_empty() {
@@ -392,7 +384,7 @@ impl State {
         let before = self.camera.uv;
         let mut choice = None;
         let mut done = false;
-        if menu == Menu::Compare && location_row(ui, self.query.comparison.is_none(), "None") {
+        if menu == Menu::Compare && location_row(ui, self.query.comparison.is_none(), tr("None")) {
             self.query.comparison = None;
             return true;
         }
@@ -419,15 +411,15 @@ impl State {
                     None => {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label("Searching Ukraine…");
+                            ui.label(tr("Searching Ukraine…"));
                         });
                     }
                     Some(Err(e)) => {
-                        ui.colored_label(ORANGE, *e);
+                        ui.colored_label(tone().hot, tr(e));
                     }
                     Some(Ok(hits)) => {
                         if hits.is_empty() {
-                            ui.label("No matches in Ukraine. Try adding the region.");
+                            ui.label(tr("No matches in Ukraine. Try adding the region."));
                         }
                         for hit in hits {
                             let enabled =
@@ -454,7 +446,7 @@ impl State {
                                     selected,
                                 )
                             } else {
-                                DIM
+                                tone().soft
                             };
                             let (a, b) = hit
                                 .label
@@ -463,9 +455,16 @@ impl State {
                             let x = area.left() + 12.;
                             let w = area.width() - 47.;
                             text(p, x, area.top() + 17., fit(p, a, 14., w), 14., ink);
-                            text(p, x, area.top() + 37., fit(p, b, 12., w), 12., MID);
+                            text(p, x, area.top() + 37., fit(p, b, 12., w), 12., tone().mute);
                             if !selected {
-                                text(p, area.right() - 26., area.center().y, "→", 15., DIM);
+                                text(
+                                    p,
+                                    area.right() - 26.,
+                                    area.center().y,
+                                    "→",
+                                    15.,
+                                    tone().soft,
+                                );
                             }
                             if response.clicked() && enabled {
                                 choice = Some(hit.clone());
@@ -474,7 +473,7 @@ impl State {
                     }
                 }
             } else if !query.is_empty() {
-                ui.label(RichText::new("Press Enter to search addresses").color(GOLD));
+                ui.label(RichText::new(tr("Press Enter to search addresses")).color(tone().a));
             }
             let mut indices: Vec<_> = (0..CITIES.len())
                 .filter(|&i| {
@@ -483,10 +482,10 @@ impl State {
                         && !(menu == Menu::Compare && self.query.primary == Some(Location::City(i)))
                 })
                 .collect();
-            indices.sort_by_key(|&i| CITIES[i].0);
+            indices.sort_by_cached_key(|&i| locale::city_sort_key(i));
             if !indices.is_empty() {
                 ui.separator();
-                ui.colored_label(MID, "Quick picks");
+                ui.colored_label(tone().mute, tr("Quick picks"));
             }
             for i in indices {
                 let loc = Location::City(i);
@@ -498,7 +497,15 @@ impl State {
                 if location_row(
                     ui,
                     selected,
-                    &format!("{}  ·  {}", CITIES[i].0, data::LABELS[i]),
+                    &format!(
+                        "{}  ·  {}",
+                        locale::city(i),
+                        if locale::uk() {
+                            CITIES[i].0
+                        } else {
+                            data::LABELS[i]
+                        }
+                    ),
                 ) {
                     match menu {
                         Menu::Compare => self.query.comparison = Some(loc),

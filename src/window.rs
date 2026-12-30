@@ -3,11 +3,13 @@ use super::*;
 use eframe::egui::viewport::ResizeDirection;
 
 pub(super) const HEIGHT: f32 = 42.;
-const TITLE: &str = "Ukraine Climate Explorer";
-const BAR: Color32 = Color32::from_rgb(6, 7, 14);
+const TITLE: &str = "Ukraine Climate Explorer  ·  Atlas";
 
 pub(super) fn viewport() -> ViewportBuilder {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/uce.png"))
+        .expect("Invalid UCE icon");
     ViewportBuilder::default()
+        .with_icon(icon)
         .with_decorations(false)
         .with_resizable(true)
         .with_inner_size([1440., 900. + HEIGHT])
@@ -138,14 +140,14 @@ pub(super) fn show(ctx: &Context, offset: Vec2) {
         .show(ctx, |ui| {
             ui.set_min_size(bar.size());
             let p = ui.painter();
-            p.rect_filled(bar, 0, BAR);
+            p.rect_filled(bar, 0, tone().paper);
             p.hline(bar.x_range(), bar.bottom() - 0.5 * unit, (unit, white(22)));
             p.text(
                 bar.left_center() + vec2(16., -0.5) * unit,
                 Align2::LEFT_CENTER,
                 TITLE,
                 FontId::new(14. * unit, FontFamily::Name("bold".into())),
-                FG,
+                tone().ink,
             );
             let pill = Rect::from_center_size(
                 bar.right_center() - vec2(59., 0.) * unit,
@@ -182,12 +184,12 @@ pub(super) fn show(ctx: &Context, offset: Vec2) {
                 let hover = ctx.animate_bool_with_time(
                     response.id.with("over"),
                     response.hovered() || response.has_focus(),
-                    0.15,
+                    crate::interface::duration(0.15),
                 );
                 let press = ctx.animate_bool_with_time(
                     response.id.with("down"),
                     response.is_pointer_button_down_on(),
-                    0.09,
+                    crate::interface::duration(0.09),
                 );
                 let tint = if i == 2 {
                     Color32::from_rgb(235, 67, 83)
@@ -200,7 +202,7 @@ pub(super) fn show(ctx: &Context, offset: Vec2) {
                     (12. * unit).round() as u8,
                     tint.gamma_multiply(fill * hover),
                 );
-                let ink = Color32::from_rgb(183, 189, 204).lerp_to_gamma(Color32::WHITE, hover);
+                let ink = tone().mute.lerp_to_gamma(tone().ink, hover);
                 let stroke = Stroke::new(1.4 * unit, ink);
                 let at = |x, y| center + vec2(x, y) * unit * (1. - 0.12 * press);
                 let line = |a, b| {

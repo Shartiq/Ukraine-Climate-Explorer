@@ -19,6 +19,7 @@ struct TrendStats {
     slopes: [Option<f64>; 4],
     coverage: (usize, usize),
 }
+include!("atlas_plots.rs");
 fn year(y: i32, end: bool) -> NaiveDate {
     NaiveDate::from_ymd_opt(y, if end { 12 } else { 1 }, if end { 31 } else { 1 }).unwrap()
 }
@@ -128,22 +129,17 @@ fn fit(s: &[(i32, f64)]) -> Option<(f64, f64)> {
 }
 fn label(v: i32, agg: usize) -> String {
     match agg {
-        0 => NaiveDate::from_num_days_from_ce_opt(v)
-            .unwrap()
-            .format("%d.%m")
-            .to_string(),
-        1 => [
-            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-        ][v as usize % 12]
-            .into(),
-        2 => ["Winter", "Spring", "Summer", "Autumn"][v as usize % 4].into(),
+        0 => locale::short_date(NaiveDate::from_num_days_from_ce_opt(v).unwrap()),
+        1 => locale::month(v as usize).into(),
+        2 => tr(["Winter", "Spring", "Summer", "Autumn"][v as usize % 4]).into(),
         _ => v.to_string(),
     }
 }
-#[derive(Clone, Copy)]
-struct PlotView {
+#[derive(Clone, Copy, Default)]
+pub(super) struct PlotView {
     axis: zoom::Axis,
     pointer: Option<Pos2>,
+    unit: &'static str,
 }
 enum Plot {
     Lines(PlotView),
@@ -180,7 +176,7 @@ fn analyze_view(
             y,
             "Scroll to zoom   ·   Drag to pan",
             11.,
-            DIM,
+            tone().soft,
         );
         for (i, factor) in [1. / 1.5, 1.5].into_iter().enumerate() {
             let button = r(right - 167. + i as f32 * 30., y - 12., 24., 24.);
@@ -201,6 +197,7 @@ fn analyze_view(
     PlotView {
         axis: timeline.view,
         pointer,
+        unit: "",
     }
 }
 
@@ -216,7 +213,7 @@ fn plot(
     let p = ui.painter().clone();
     let mut it = series.iter().flatten();
     let Some(&(mut lo, mut min)) = it.next() else {
-        center(&p, b.center(), "No data", 13., DIM);
+        center(&p, b.center(), "No data", 13., tone().soft);
         return;
     };
     let (mut hi, mut max) = (lo, min);
@@ -227,31 +224,52 @@ fn plot(
         max = max.max(y);
     }
     let bars = matches!(mode, Plot::Bars(_) | Plot::Anomalies(_));
+    let view = match mode {
+        Plot::Lines(v) | Plot::Bars(v) | Plot::Annual(_, v) | Plot::Anomalies(v) => v,
+    };
+    // Keep the freezing reference for temperature bars, including Kelvin.
+    let origin = if matches!(mode, Plot::Bars(_)) && view.unit == units::current().label(0) {
+        units::current().offset(0)
+    } else {
+        0.
+    };
     if bars {
-        min = min.min(0.);
-        max = max.max(0.)
+        min = min.min(origin);
+        max = max.max(origin);
     }
     if let Plot::Annual(v, _) = mode {
         min = min.min(v);
         max = max.max(v)
     }
-    let pad = ((max - min) * 0.12).max(0.1);
-    if !bars || min < 0. {
-        min -= pad;
+    let inches = units::current().rain == 1
+        && [units::current().label(1), units::current().daily_label(1)].contains(&view.unit);
+    let step_y = tick(((max - min) / 4.).max(if inches { 0.001 } else { 0.1 }));
+    min = (min / step_y).floor() * step_y;
+    max = (max / step_y).ceil() * step_y;
+    if min == max {
+        max += step_y;
     }
-    max += pad;
     let count = (hi - lo + 1) as f32;
-    let view = match mode {
-        Plot::Lines(v) | Plot::Bars(v) | Plot::Annual(_, v) | Plot::Anomalies(v) => v,
-    };
+
     let left = view.axis.left * count;
     let step = b.width() / (view.axis.span * count);
     let x = |k: i32| b.left() + step * ((k - lo) as f32 + 0.5 - left);
     let y = |v: f64| b.bottom() - b.height() * ((v - min) / (max - min)) as f32;
-    for i in 0..=4 {
-        let v = min + (max - min) * i as f64 / 4.;
-        line(&p, b.left(), y(v), b.width());
-        right(&p, b.left() - 9., y(v), format!("{v:.1}"), DIM);
+    for i in 0..=((max - min) / step_y).round() as usize {
+        let v = min + i as f64 * step_y;
+        p.hline(
+            b.x_range(),
+            y(v),
+            (
+                1.,
+                if (v - origin).abs() < 1e-7 {
+                    white(83)
+                } else {
+                    tone().grid
+                },
+            ),
+        );
+        atlas::end(&p, b.left() - 10., y(v), ticks(v), 12., tone().mute);
     }
     // Keep tick positions tied to the calendar while dragging. Fade in finer
     // divisions as the space between labels grows, and clip to the plot edges.
@@ -279,24 +297,74 @@ fn plot(
         let edge = (x(k) - b.left()).min(b.right() - x(k));
         let alpha = ((spacing - spacing_min) / fade_width).clamp(0., 1.)
             * ((edge - margin) / 6.).clamp(0., 1.);
+        let alpha = if trend && edge > 12. {
+            let stride = (40. / step).ceil().max(1.) as i32;
+            if k == hi || ((k - lo) % stride == 0 && (hi - k) as f32 * step >= 36.) {
+                1.
+            } else {
+                0.
+            }
+        } else {
+            alpha
+        };
         if alpha > 0. {
             center(
                 &p,
                 pos2(x(k).clamp(b.left() + 7., b.right() - 7.), b.bottom() + 16.),
                 label(k, agg),
                 11.,
-                DIM.gamma_multiply(alpha),
+                tone().soft.gamma_multiply(alpha),
             );
         }
     }
-    let selected = view
-        .pointer
-        .filter(|_| reveal >= 1.)
-        .map(|pt| (lo + (left + (pt.x - b.left()) / step).floor() as i32).min(hi));
+    let hover = motion::popup(
+        p.ctx(),
+        Id::new(("plot-tip", b.top().to_bits(), lo, hi, agg, view.unit)),
+        view.pointer.filter(|_| reveal >= 1.),
+        0.13,
+        0.12,
+    );
+    if matches!(mode, Plot::Annual(..)) && reveal >= 1. {
+        let mut p = p.clone();
+        p.multiply_opacity(1. - hover.map_or(0., |(_, alpha)| alpha));
+        let s = &series[0];
+        for (i, pt) in [
+            s.iter().min_by(|a, b| a.1.total_cmp(&b.1)),
+            s.iter().max_by(|a, b| a.1.total_cmp(&b.1)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if let Some(&(k, v)) = pt
+                && b.x_range().contains(x(k))
+                && max > min
+            {
+                let px =
+                    (x(k) + if i == 0 { 29. } else { 0. }).clamp(b.left() + 22., b.right() - 22.);
+                let py =
+                    (y(v) + if i == 0 { 3. } else { -18. }).clamp(b.top() + 8., b.bottom() - 8.);
+                center(
+                    &p,
+                    pos2(px, py),
+                    locale::number(if inches {
+                        format!("{v:.3}")
+                    } else {
+                        format!("{v:.1}")
+                    }),
+                    12.,
+                    tone().ink,
+                );
+            }
+        }
+    }
+    let selected =
+        hover.map(|(pt, _)| (lo + (left + (pt.x - b.left()) / step).floor() as i32).min(hi));
     let p = p.with_clip_rect(b);
+    let mut overlay = p.clone();
+    overlay.multiply_opacity(hover.map_or(0., |(_, alpha)| alpha));
     let mut details = Vec::new();
     if let Some(k) = selected {
-        p.rect_filled(r(x(k) - step / 2., b.top(), step, b.height()), 0, white(13));
+        overlay.rect_filled(r(x(k) - step / 2., b.top(), step, b.height()), 0, white(13));
     }
     let mut clip = p.clip_rect();
     if !bars && reveal < 1. {
@@ -316,9 +384,9 @@ fn plot(
                     .map(|&(k, v)| pos2(x(k), y(v)))
                     .collect::<Vec<_>>();
                 if pts.len() == 1 {
-                    p.circle_filled(pts[0], 2.5, COLORS[i]);
+                    p.circle_filled(pts[0], 2.5, colors()[i]);
                 } else {
-                    curve(&p, &pts, COLORS[i]);
+                    curve(&p, &pts, colors()[i]);
                 }
             }
         }
@@ -326,15 +394,15 @@ fn plot(
         for &(k, v) in s {
             let a = pos2(x(k), y(v));
             let color = match mode {
-                Plot::Annual(..) => CYAN,
+                Plot::Annual(..) => tone().b,
                 Plot::Anomalies(_) => {
                     if v < 0. {
-                        BLUE
+                        tone().cold
                     } else {
-                        ORANGE
+                        tone().hot
                     }
                 }
-                _ => COLORS[i],
+                _ => colors()[i],
             };
             if bars {
                 let w =
@@ -348,9 +416,9 @@ fn plot(
                 let left = center - width * 0.5;
                 let delay = 0.32 * ((a.x - b.left()) / b.width()).clamp(0., 1.);
                 let progress = ((reveal - delay) / (1. - delay)).clamp(0., 1.);
-                let top = y(0.) + (a.y - y(0.)) * progress;
+                let top = y(origin) + (a.y - y(origin)) * progress;
                 p.rect_filled(
-                    Rect::from_two_pos(pos2(left, top), pos2(left + width, y(0.))),
+                    Rect::from_two_pos(pos2(left, top), pos2(left + width, y(origin))),
                     2,
                     color,
                 );
@@ -362,14 +430,14 @@ fn plot(
                     p.line_segment([pt, a], (2., color));
                 }
                 if matches!(mode, Plot::Annual(..)) || s.len() == 1 {
-                    p.circle_filled(a, 2.8, color);
+                    p.circle(a, 3.8, color, (1.4, tone().surface));
                 }
                 prev = Some((k, a));
             }
             if Some(k) == selected {
                 details.push((color, v, i));
                 if !bars {
-                    p.circle(a, 5., BG, (3., color));
+                    overlay.circle(a, 5., tone().surface, (3., color));
                 }
             }
         }
@@ -377,7 +445,7 @@ fn plot(
     if let Plot::Annual(base, _) = mode {
         p.extend(Shape::dashed_line(
             &[pos2(b.left(), y(base)), pos2(b.right(), y(base))],
-            (1., MID),
+            (1., tone().mute),
             3.,
             4.,
         ));
@@ -392,7 +460,7 @@ fn plot(
                     trend_point(x(lo).max(b.left())),
                     trend_point(x(hi).min(b.right())),
                 ],
-                (2., GOLD),
+                (2., tone().a),
                 7.,
                 5.,
             ));
@@ -404,56 +472,76 @@ fn plot(
             && !details.is_empty()
         {
             let anomaly = details[0].1 - base;
-            details.push((GOLD, k as f64 * m + q, 1));
-            details.push((MID, anomaly, 2));
+            details.push((tone().a, k as f64 * m + q, 1));
+            details.push((tone().mute, anomaly, 2));
         }
         if details.is_empty() {
             return;
         }
-        let anchor = view.pointer.unwrap().x;
-        let left = if anchor + 192. > b.right() {
-            anchor - 190.
+        let p = overlay;
+        let anchor = hover.unwrap().0.x;
+        let width = if view.unit.is_empty() { 174. } else { 244. };
+        let left = if anchor + width + 16. > b.right() {
+            anchor - width - 16.
         } else {
             anchor + 16.
         }
-        .clamp(b.left(), b.right() - 174.);
+        .clamp(b.left(), b.right() - width);
         let top = b.top() + 15.;
-        let panel = r(left, top, 174., 35. + details.len() as f32 * 22.);
-        p.rect(
-            panel,
-            9,
-            Color32::from_rgb(27, 33, 43),
-            (1., white(45)),
-            StrokeKind::Inside,
-        );
+        let panel = r(left, top, width, 35. + details.len() as f32 * 22.);
+        p.rect(panel, 9, tone().paper, (1., white(45)), StrokeKind::Inside);
         let period = match agg {
-            0 => NaiveDate::from_num_days_from_ce_opt(k)
-                .unwrap()
-                .format("%d.%m.%Y")
-                .to_string(),
+            0 => locale::date(NaiveDate::from_num_days_from_ce_opt(k).unwrap()),
             1 => format!("{} {}", label(k, agg), k / 12),
             2 => format!("{} {}", label(k, agg), k / 4),
             _ => label(k, agg),
         };
-        text(&p, left + 12., top + 16., period, 12., FG);
+        text(&p, left + 12., top + 16., period, 12., tone().ink);
+        atlas::end(
+            &p,
+            left + width - 13.,
+            top + 16.,
+            view.unit,
+            12.,
+            tone().mute,
+        );
         for (j, (color, v, idx)) in details.into_iter().enumerate() {
             let y = top + 39. + j as f32 * 22.;
             dot(&p, left + 15., y, color);
             if matches!(mode, Plot::Annual(..)) {
-                text(&p, left + 26., y, ["Mean", "Trend", "Anomaly"][j], 11., MID);
+                text(
+                    &p,
+                    left + 26.,
+                    y,
+                    ["Mean", "Trend", "Anomaly"][j],
+                    11.,
+                    tone().mute,
+                );
             } else if let Some(name) = names.get(idx) {
-                text(&p, left + 26., y, name, 11., MID);
+                text(&p, left + 26., y, name, 11., tone().mute);
             } else {
-                text(&p, left + 26., y, "Anomaly", 11., MID);
+                text(&p, left + 26., y, "Anomaly", 11., tone().mute);
             }
-            right(&p, left + 161., y, format!("{v:.2}"), FG);
+            right(
+                &p,
+                left + width - 13.,
+                y,
+                locale::number(if inches {
+                    format!("{v:.3}")
+                } else {
+                    format!("{v:.2}")
+                }),
+                tone().ink,
+            );
         }
     }
 }
 fn fmt(v: Option<f64>, unit: &str) -> String {
-    v.map_or("—".into(), |a| format!("{a:.1} {unit}"))
+    v.map_or("—".into(), |a| {
+        format!("{} {}", locale::number(format!("{a:.1}")), tr(unit))
+    })
 }
-fn metrics(city: &data::CityData) -> [Option<f64>; 7] {
+pub(super) fn metrics(city: &data::CityData) -> [Option<f64>; 7] {
     let rain = city.series(1);
     let avg = mean(rain);
     [
@@ -493,8 +581,8 @@ fn empty_chart(c: &Canvas, b: Rect, empty: bool, trend: bool, busy: bool) {
     p.circle(
         icon,
         29.,
-        GOLD.gamma_multiply(0.09),
-        (1., GOLD.gamma_multiply(0.36)),
+        tone().a.gamma_multiply(0.09),
+        (1., tone().a.gamma_multiply(0.36)),
     );
     c.icon(
         if empty {
@@ -506,10 +594,10 @@ fn empty_chart(c: &Canvas, b: Rect, empty: bool, trend: bool, busy: bool) {
         },
         icon,
         26.,
-        GOLD,
+        tone().a,
     );
-    center(p, mid + vec2(0., 16.), title, 18., FG);
-    center(p, mid + vec2(0., 47.), hint, 13., MID);
+    center(p, mid + vec2(0., 16.), title, 18., tone().ink);
+    center(p, mid + vec2(0., 47.), hint, 13., tone().mute);
 }
 impl State {
     pub fn metrics(&mut self, ui: &mut Ui, c: &Canvas, fx: &mut Motion<'_>) {
@@ -540,7 +628,7 @@ impl State {
             }
         }
         fx.item(200.);
-        text(&c.p, 174., 502., "Aggregation", 13., MID);
+        text(&c.p, 174., 502., "Aggregation", 13., tone().mute);
         segments(
             ui,
             r(174., 517., 310., 40.),
@@ -568,16 +656,16 @@ impl State {
             "Solar energy",
         ];
         let Some(report) = self.current() else {
-            text(p, 555., 65., "Climate overview", 20., FG);
+            text(p, 555., 65., "Climate overview", 20., tone().ink);
             for (i, title) in titles.iter().enumerate() {
                 fx.result(67. + i as f32 * 33., vec2(0., 13.));
                 let x = 546. + i as f32 * (215.25 + dx * 0.25);
                 card(p, r(x, 111., 203.25 + dx * 0.25, 110.));
                 fx.item(65.);
-                c.icon(14 + i, pos2(x + 20., 137.), 16., FG);
-                text(p, x + 33., 137., title, 12., MID);
+                c.icon(14 + i, pos2(x + 20., 137.), 16., tone().ink);
+                text(p, x + 33., 137., title, 12., tone().mute);
                 fx.item(125.);
-                text(p, x + 17., 181., "—", 19., DIM);
+                text(p, x + 17., 181., "—", 19., tone().soft);
             }
             fx.result(170., vec2(0., 12.));
             let b = r(546., 233., 849. + dx, 620. + dy);
@@ -601,9 +689,9 @@ impl State {
         let save = c.button(ui, r(1351. + dx, 52., 40., 40.), Some(3), "", Kind::Normal);
         fx.result(25., vec2(0., -10.));
         let mut x = 559.;
-        for (i, &color) in COLORS.iter().take(report.cities.len()).enumerate() {
+        for (i, &color) in colors().iter().take(report.cities.len()).enumerate() {
             if i == 1 {
-                text(p, x, 63., "vs", 20., DIM);
+                text(p, x, 63., "vs", 20., tone().soft);
                 x += 36.;
             }
             dot(p, x, 63., color);
@@ -628,7 +716,7 @@ impl State {
                             20.
                         },
                     ),
-                    FG,
+                    tone().ink,
                 )
                 .right()
                 + 11.;
@@ -643,7 +731,7 @@ impl State {
                 self.query.end.format("%d.%m.%Y"),
                 report.cities[0].daily.len()
             ),
-            DIM,
+            tone().soft,
         );
         let short = |i| {
             let loc = if i == 0 {
@@ -659,13 +747,13 @@ impl State {
             let x = 546. + i as f32 * (215.25 + dx * 0.25);
             card(p, r(x, 111., 203.25 + dx * 0.25, 110.));
             fx.item(45.);
-            c.icon(14 + i, pos2(x + 20., 137.), 16., FG);
-            text(p, x + 33., 137., title, 12., MID);
+            c.icon(14 + i, pos2(x + 20., 137.), 16., tone().ink);
+            text(p, x + 33., 137., title, 12., tone().mute);
             let mut first = None;
             for (j, city) in report.cities.iter().enumerate() {
                 fx.item(96. + j as f32 * 58.);
                 let y = 167. + j as f32 * 27.;
-                dot(p, x + 21., y, COLORS[j]);
+                dot(p, x + 21., y, colors()[j]);
                 let v = if i == 0 {
                     city.stats.as_ref().map(|s| s.avg)
                 } else {
@@ -677,13 +765,19 @@ impl State {
                     y,
                     fmt(v, ["°C", "mm", "m/s", "kWh/m²"][i]),
                     16.,
-                    FG,
+                    tone().ink,
                 );
-                right(p, x + 190. + dx * 0.25, y, short(j), DIM);
+                right(p, x + 190. + dx * 0.25, y, short(j), tone().soft);
                 if let (Some(a), Some(b)) = (first, v) {
                     let d: f64 = b - a;
                     p.rect_filled(r(x + 136. + dx * 0.25, 128., 60., 18.), 4, white(14));
-                    right(p, x + 192. + dx * 0.25, 137., format!("Δ{d:+.1}"), MID);
+                    right(
+                        p,
+                        x + 192. + dx * 0.25,
+                        137.,
+                        format!("Δ{d:+.1}"),
+                        tone().mute,
+                    );
                 }
                 first = v;
             }
@@ -723,11 +817,11 @@ impl State {
                         Align2::RIGHT_CENTER,
                         short(i),
                         font(11.),
-                        MID,
+                        tone().mute,
                     )
                     .left()
                     - 10.;
-                dot(p, end, b.top() + 25., COLORS[i]);
+                dot(p, end, b.top() + 25., colors()[i]);
                 end -= 15.;
             }
         }
@@ -772,10 +866,16 @@ impl State {
         {
             fx.item(48. + i as f32 * 34.);
             let y = 632. + dy + 31. * i as f32;
-            text(p, 994. + dx * 0.5, y, label, 13., MID);
+            text(p, 994. + dx * 0.5, y, label, 13., tone().mute);
             line(p, 994. + dx * 0.5, y + 15., 383. + dx * 0.5);
             for (j, v) in values.iter().enumerate() {
-                right(p, 1276. + dx + 101. * j as f32, y, fmt(v[i], unit), FG);
+                right(
+                    p,
+                    1276. + dx + 101. * j as f32,
+                    y,
+                    fmt(v[i], unit),
+                    tone().ink,
+                );
             }
         }
         self.analyze_zoom = zoom;
@@ -825,7 +925,7 @@ impl State {
         {
             fx.item(45. + i as f32 * 37.);
             let x = 166. + (266.5 + dx * 0.25) * i as f32;
-            text(p, x, 58., label, 13., MID);
+            text(p, x, 58., label, 13., tone().mute);
             if self
                 .picker
                 .field(ui, c, r(x, 73., 254.5 + dx * 0.25, 40.), menu, icon, &value)
@@ -898,7 +998,7 @@ impl State {
         let t = &mut self.trends;
         let Some((t, stats)) = t.prepare() else {
             let b = r(149., 198., 935. + dx, 670. + dy);
-            text(p, 166., 230., "Climate trends", 20., FG);
+            text(p, 166., 230., "Climate trends", 20., tone().ink);
             empty_chart(c, b, t.city.is_none(), true, self.pending.is_some());
             for (i, name) in [
                 "Trend per decade",
@@ -916,7 +1016,7 @@ impl State {
                 fx.item(58.);
                 cap(p, 1130. + dx, y + 29., name);
                 fx.item(120.);
-                text(p, 1130. + dx, y + 74., "—", 20., DIM);
+                text(p, 1130. + dx, y + 74., "—", 20., tone().soft);
             }
             return;
         };
@@ -927,7 +1027,13 @@ impl State {
         let all = &stats.all;
         let avg = |s: &[(i32, f64)]| s.iter().map(|v| v.1).sum::<f64>() / s.len() as f64;
         if base.is_empty() || all.is_empty() {
-            center(p, pos2(620., 530.), "No data for this period", 16., MID);
+            center(
+                p,
+                pos2(620., 530.),
+                "No data for this period",
+                16.,
+                tone().mute,
+            );
             return;
         }
         let baseline = avg(base);
@@ -940,7 +1046,7 @@ impl State {
                 address::fit(p, &self.addresses.name(city), 20., 515. + dx)
             ),
             20.,
-            FG,
+            tone().ink,
         );
         mono(
             p,
@@ -953,7 +1059,7 @@ impl State {
                 t.years[0],
                 t.years[1]
             ),
-            DIM,
+            tone().soft,
         );
         fx.item(58.);
         let export = c.button(
@@ -976,15 +1082,15 @@ impl State {
             290.,
             &format!("Annual {} trend, {unit}", METRICS[t.metric]),
         );
-        text(p, 534. + dx, 290., "— Mean", 12., CYAN);
-        text(p, 600. + dx, 290., "-- Trend", 12., GOLD);
+        text(p, 534. + dx, 290., "— Mean", 12., tone().b);
+        text(p, 600. + dx, 290., "-- Trend", 12., tone().a);
         text(
             p,
             666. + dx,
             290.,
             format!("··· Baseline {baseline:.1}"),
             12.,
-            MID,
+            tone().mute,
         );
         fx.item(108.);
         let main = r(202., 324., 855. + dx, 305. + dy);
@@ -1033,6 +1139,7 @@ impl State {
                 PlotView {
                     axis,
                     pointer: main_pointer,
+                    unit: "",
                 },
             ),
             fx.trend(172.),
@@ -1050,14 +1157,14 @@ impl State {
             1067. + dx,
             675. + dy,
             format!("vs {}–{} mean", t.base[0], t.base[1]),
-            MID,
+            tone().mute,
         );
         center(
             p,
             pos2(main.center().x, 675. + dy),
             "Scroll to zoom   ·   Drag to pan   ·   Double-click to reset",
             11.,
-            DIM,
+            tone().soft,
         );
         fx.item(115.);
         plot(
@@ -1068,6 +1175,7 @@ impl State {
             Plot::Anomalies(PlotView {
                 axis,
                 pointer: anomaly_pointer,
+                unit: "",
             }),
             fx.trend(311.),
             &[],
@@ -1100,11 +1208,11 @@ impl State {
                 quality = format!("R² {:.2}  ·  ", 1. - residual / total);
             }
             let (label, color) = if m > 0. {
-                ("Rising", GREEN)
+                ("Rising", success())
             } else if m < 0. {
-                ("Falling", BLUE)
+                ("Falling", tone().cold)
             } else {
-                ("Stable", MID)
+                ("Stable", tone().mute)
             };
             p.rect_filled(
                 r(1303. + dx, 228., 75., 22.),
@@ -1121,15 +1229,15 @@ impl State {
             286.,
             slope.map_or("—".into(), |v| format!("{v:+.2}")),
             40.,
-            FG,
+            tone().ink,
         );
-        right(p, 1377. + dx, 303., format!("{unit} / decade"), MID);
+        right(p, 1377. + dx, 303., format!("{unit} / decade"), tone().mute);
         mono(
             p,
             1130. + dx,
             328.,
             format!("{quality}{} years  ·  linear fit", all.len()),
-            DIM,
+            tone().soft,
         );
         fx.result(143., vec2(12., 4.));
         let high = all.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
@@ -1144,9 +1252,9 @@ impl State {
         {
             fx.item(50. + i as f32 * 50.);
             let y = 389. + 31. * i as f32;
-            text(p, 1130. + dx, y, name, 13., MID);
-            mono(p, 1220. + dx, y, d, FG);
-            right(p, 1377. + dx, y, fmt(Some(v), unit), FG);
+            text(p, 1130. + dx, y, name, 13., tone().mute);
+            mono(p, 1220. + dx, y, d, tone().ink);
+            right(p, 1377. + dx, y, fmt(Some(v), unit), tone().ink);
             line(p, 1130. + dx, y + 15., 248.);
         }
         fx.result(181., vec2(12., 4.));
@@ -1160,7 +1268,7 @@ impl State {
         for (i, l) in ["Winter", "Spring", "Summer", "Autumn"].iter().enumerate() {
             fx.item(65. + i as f32 * 50.);
             let y = 538. + 34. * i as f32;
-            text(p, 1130. + dx, y, l, 13., MID);
+            text(p, 1130. + dx, y, l, 13., tone().mute);
             if let Some(v) = slopes[i] {
                 p.rect_filled(
                     r(
@@ -1170,9 +1278,9 @@ impl State {
                         6.,
                     ),
                     3,
-                    if v >= 0. { GOLD } else { CYAN },
+                    if v >= 0. { tone().a } else { tone().b },
                 );
-                right(p, 1377. + dx, y, format!("{v:+.2}"), FG);
+                right(p, 1377. + dx, y, format!("{v:+.2}"), tone().ink);
             }
         }
         fx.result(219., vec2(12., 4.));
@@ -1181,32 +1289,39 @@ impl State {
         for (i, part) in all.chunks(chunk).enumerate() {
             fx.item(60. + i as f32 * 55.);
             let x = 1130. + dx + 85. * i as f32;
-            mono(p, x, 729. + dy, format!("{:.1}", avg(part)), FG);
+            mono(p, x, 729. + dy, format!("{:.1}", avg(part)), tone().ink);
             text(
                 p,
                 x,
                 745. + dy,
                 format!("{}–{}", part[0].0, part.last().unwrap().0),
                 11.,
-                DIM,
+                tone().soft,
             );
         }
         fx.result(257., vec2(12., 4.));
         let (n, miss) = stats.coverage;
-        text(p, 1130. + dx, 804. + dy, "Data completeness", 13., MID);
+        text(
+            p,
+            1130. + dx,
+            804. + dy,
+            "Data completeness",
+            13.,
+            tone().mute,
+        );
         right(
             p,
             1377. + dx,
             804. + dy,
             format!("{:.1}%", 100. * (n - miss) as f64 / n as f64),
-            FG,
+            tone().ink,
         );
         mono(
             p,
             1130. + dx,
             828. + dy,
             format!("{miss} of {n} days missing"),
-            DIM,
+            tone().soft,
         );
         self.trends.zoom = zoom;
         if export {

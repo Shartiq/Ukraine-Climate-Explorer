@@ -3,6 +3,65 @@
 use super::*;
 use data::LABELS;
 
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Options {
+    pub labels: bool,
+    pub borders: bool,
+    pub language: usize,
+    pub sensitivity: u16,
+    pub remember: bool,
+    pub position: Option<[f32; 3]>,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            labels: true,
+            borders: true,
+            language: 0,
+            sensitivity: 100,
+            remember: true,
+            position: None,
+        }
+    }
+}
+impl Options {
+    pub fn validate(&mut self) {
+        if self.language > 2 {
+            self.language = 0;
+        }
+        if !(50..=200).contains(&self.sensitivity) || self.sensitivity % 10 != 0 {
+            self.sensitivity = 100;
+        }
+        if !self.remember
+            || self.position.is_some_and(|[x, y, z]| {
+                !(-0.125..=1.125).contains(&x)
+                    || !(-0.125..=1.125).contains(&y)
+                    || !(1.0..=MAX_SCALE + 5.).contains(&z)
+            })
+        {
+            self.position = None;
+        }
+    }
+    fn ukrainian(self) -> bool {
+        match self.language {
+            1 => false,
+            2 => true,
+            _ => locale::uk(),
+        }
+    }
+    fn city(self, i: usize) -> &'static str {
+        if self.ukrainian() {
+            LABELS[i]
+        } else {
+            CITIES[i].0
+        }
+    }
+    fn wheel(self, ui: &Ui) -> Option<f32> {
+        zoom::wheel_factor(ui).map(|factor| factor.powf(self.sensitivity as f32 / 100.))
+    }
+}
+
 const WIDTH: f32 = 1440.;
 const HEIGHT: f32 = 900.;
 const MAX_SCALE: f32 = 9000.;
@@ -45,19 +104,42 @@ fn uv_point(uv: Rect, pt: Pos2) -> Pos2 {
 #[derive(Clone, Copy)]
 pub struct Camera {
     pub uv: Rect,
+    pub atlas: bool,
     glide: Option<zoom::Glide<Rect>>,
     size: Vec2,
+    pixel_ratio: f32,
 }
 impl Default for Camera {
     fn default() -> Self {
         Self {
             uv: r(0., 0., 1., 1.),
+            atlas: false,
             size: screen().size(),
+            pixel_ratio: 1.,
             glide: None,
         }
     }
 }
 impl Camera {
+    pub fn bookmark(mut self, compact: bool) -> Option<[f32; 3]> {
+        if let Some(g) = self.glide {
+            self.uv = g.to;
+        }
+        if self.uv == self.overview(compact) {
+            return None;
+        }
+        let center =
+            self.at(atlas::map_rect(Rect::from_min_size(Pos2::ZERO, self.size), compact).center());
+        Some([center.x, center.y, self.scale().min(MAX_SCALE)])
+    }
+    pub(super) fn restore(&mut self, [x, y, scale]: [f32; 3], compact: bool) {
+        let center = atlas::map_rect(Rect::from_min_size(Pos2::ZERO, self.size), compact).center();
+        self.glide = None;
+        self.uv = self.window(
+            pos2(x, y) - center.to_vec2() / screen().size() / self.factor() / scale,
+            scale,
+        );
+    }
     fn update(&mut self, ctx: &Context) {
         if let Some(g) = self.glide {
             let t = g.fraction(ctx);
@@ -71,6 +153,11 @@ impl Camera {
         }
     }
     pub fn transition_from(&mut self, ctx: &Context, from: Rect, wheel: bool) {
+        if interface::options().reduced {
+            self.glide = None;
+            ctx.request_repaint();
+            return;
+        }
         let to = self.uv;
         if from != to {
             self.glide = Some(zoom::Glide::new(
@@ -88,7 +175,7 @@ impl Camera {
         self.reset(compact);
         self.transition_from(ctx, from, false);
     }
-    fn zoom_by(&mut self, ctx: &Context, anchor: Pos2, factor: f32, wheel: bool) {
+    pub fn zoom_by(&mut self, ctx: &Context, anchor: Pos2, factor: f32, wheel: bool) {
         let from = self.uv;
         // Accumulate quick clicks at the destination, anchor at the visible location.
         let target = self.glide.map_or(from, |g| g.to);
@@ -107,6 +194,15 @@ impl Camera {
     // the Danube delta above the chart, without hiding the north under controls.
     fn window(self, origin: Pos2, scale: f32) -> Rect {
         let side = 1. / scale.clamp(1., MAX_SCALE);
+        if self.atlas {
+            return Rect::from_min_size(
+                origin.clamp(
+                    pos2(-0.125 * side, -0.125 * side),
+                    pos2(1. - 0.875 * side, 1. - 0.875 * side),
+                ),
+                Vec2::splat(side),
+            );
+        }
         let spare = 1. - self.size.y / HEIGHT / self.factor();
         let top = (spare * 0.55).clamp(0., 0.032) * side;
         let min = pos2(0., top);
@@ -147,6 +243,19 @@ impl Camera {
         self.uv = self.overview(compact);
     }
     pub(super) fn overview(self, compact: bool) -> Rect {
+        if self.atlas {
+            let center = pos2(
+                (self.size.x + 96. - if compact { 0. } else { 367. }) * 0.5,
+                (self.size.y - 32.) * 0.5,
+            );
+            let width = self.size.x - 96. - if compact { 0. } else { 367. };
+            let px = ((width - 65.) / 18.2).min((self.size.y - 200.) / 12.5);
+            let scale = (px * SPAN as f32 / WIDTH / self.factor()).max(1.);
+            return self.window(
+                project(48.55, 31.18) - center.to_vec2() / screen().size() / self.factor() / scale,
+                scale,
+            );
+        }
         if compact {
             // Keep the wider overview margins out of map-only mode.
             let origin = pos2(
@@ -180,12 +289,26 @@ impl Camera {
         self.locate(place, compact, 2400.);
     }
     pub fn locate(&mut self, place: Location, compact: bool, scale: f32) {
+        // At street entry, pick the closest native OSM resolution so the
+        // embedded labels land at 1:1 even with Windows display scaling.
+        let scale = if scale == 2400. {
+            let world = WIDTH * self.factor() * self.pixel_ratio * 360. / SPAN as f32;
+            let z = (scale * world / 256.).log2().round().min(19.);
+            256. * z.exp2() / world
+        } else {
+            scale
+        };
         self.uv = self.window(Pos2::ZERO, scale);
         self.focus(place, compact);
     }
     pub fn focus(&mut self, index: Location, compact: bool) {
         self.glide = None;
-        let target = if compact {
+        let target = if self.atlas {
+            pos2(
+                (self.size.x + 96. - if compact { 0. } else { 367. }) * 0.5,
+                (self.size.y - 32.) * 0.5,
+            )
+        } else if compact {
             pos2(720., 430.)
         } else {
             pos2(578., 284.)
@@ -239,16 +362,228 @@ fn panels(extra: Vec2, compact: bool, location: Option<bool>) -> Vec<Rect> {
     }
     rects
 }
+// Raster art includes a 12.5% geographic gutter on all four sides.
+pub fn raster(uv: Rect) -> Rect {
+    Rect::from_min_size(
+        (uv.min.to_vec2() * 0.8 + Vec2::splat(0.1)).to_pos2(),
+        uv.size() * 0.8,
+    )
+}
+// A timed transition finishes even if the wheel stops right on the threshold.
+fn street_opacity(ctx: &Context, scale: f32) -> f32 {
+    let t = ctx.animate_bool_with_time(
+        Id::new("explore-street-transition"),
+        scale >= 3.5,
+        crate::interface::duration(0.36),
+    );
+    // Finish early during large jumps, while the overview is still available.
+    smooth_range(t, 0., 1.).max(smooth_range(scale, 6., 12.)) * smooth_range(scale, 1.8, 3.5)
+}
+fn smooth_range(value: f32, start: f32, end: f32) -> f32 {
+    let t = ((value - start) / (end - start)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+// Zoom is relative to the initial fit, so a wider window still starts with five cities.
+fn city_group(index: usize) -> usize {
+    match index {
+        0..=4 => 0,
+        7..=12 | 26 | 27 => 1,
+        5..=25 => 2,
+        _ => 3,
+    }
+}
+
+// Finish each fade even when the user stops scrolling just past a threshold.
+fn city_opacities(ctx: &Context, zoom: f32) -> [f32; 4] {
+    let fade = |group: usize, threshold: f32| {
+        ctx.animate_bool_with_time(
+            Id::new(("preview-cities", group)),
+            zoom >= threshold,
+            crate::interface::duration(0.22),
+        )
+    };
+    [1., fade(1, 1.22), fade(2, 1.63), fade(3, 2.24)]
+}
+
+// A local camera reuses Explore projection and gestures without touching its
+// selection, network street layer, or persisted position.
+pub fn preview(ui: &mut Ui, c: &Canvas, view: Rect, options: Options, slot: &mut Option<Camera>) {
+    let t = tone();
+    let ctx = ui.ctx().clone();
+    let p = c.p.with_clip_rect(view);
+    let mut initial = Camera {
+        atlas: true,
+        size: view.size(),
+        ..Default::default()
+    };
+    let px = ((view.width() - 48.) / 18.2).min((view.height() - 54.) / 12.5);
+    let scale = (px * SPAN as f32 / WIDTH / initial.factor()).max(1.);
+    initial.uv = initial.window(
+        project(48.55, 31.18) - view.size() * 0.5 / screen().size() / initial.factor() / scale,
+        scale,
+    );
+    let cam = slot.get_or_insert(initial);
+    if cam.size != view.size() {
+        *cam = initial;
+    }
+    cam.update(&ctx);
+    let response = ui.interact(view, Id::new("preview-map"), Sense::click_and_drag());
+    let center = (view.size() * 0.5).to_pos2();
+    let zoom_box = r(view.right() - 54., view.top() + 14., 40., 80.);
+    if let Some(pos) = response.hover_pos().filter(|pt| !zoom_box.contains(*pt)) {
+        ctx.set_cursor_icon(CursorIcon::Grab);
+        if let Some(f) = options.wheel(ui) {
+            cam.preview_zoom(&ctx, (pos - view.min).to_pos2(), f, true);
+        }
+    }
+    if response.dragged() && !interface::grabbing(ui.ctx()) {
+        cam.pan(response.drag_delta());
+        ctx.set_cursor_icon(CursorIcon::Grabbing);
+    }
+    let y = view.bottom() + 44.;
+    text(
+        &c.p,
+        view.left(),
+        y,
+        "Scroll to zoom   ·   Drag to pan",
+        13.,
+        t.mute,
+    );
+    if c.button(
+        ui,
+        r(view.right() - 194., y - 19., 194., 38.),
+        Some(12),
+        "Reset view",
+        Kind::Normal,
+    ) || response.double_clicked()
+    {
+        let from = cam.uv;
+        *cam = initial;
+        cam.transition_from(&ctx, from, false);
+    }
+    let zoom = cam.scale() / initial.scale();
+    let tiles = c.art.tiles_for(options.borders);
+    let ready = ctx.animate_bool_with_time(
+        Id::new("preview-detail-ready"),
+        tiles.is_some(),
+        crate::interface::duration(0.18),
+    );
+    let blend = if tiles.is_some() {
+        ready * smooth_range(zoom, 1.03, 1.42)
+    } else {
+        0.
+    };
+    if blend < 1. {
+        p.image(
+            c.art.map_layer(&ctx, options.borders),
+            view,
+            raster(cam.visible()),
+            Color32::WHITE,
+        );
+    }
+    if let Some(tiles) = tiles.filter(|_| blend > 0.) {
+        let mut detail = p.clone();
+        detail.multiply_opacity(blend);
+        draw_tiles(&detail, tiles, *cam, view);
+    }
+    let mut occupied = vec![zoom_box.expand(4.)];
+    let mut markers = Vec::new();
+    let groups = city_opacities(&ctx, zoom);
+    for i in 0..CITIES.len() {
+        let opacity = groups[city_group(i)];
+        if opacity <= 0. {
+            continue;
+        }
+        let pt = view.min + cam.point(location_uv(Location::City(i))).to_vec2();
+        if !view.shrink(6.).contains(pt) || occupied.iter().any(|b| b.contains(pt)) {
+            continue;
+        }
+        let radius = if i == 0 { 10. } else { 4. };
+        occupied.push(Rect::from_center_size(pt, Vec2::splat(radius * 2. + 4.)));
+        let edge = (pt - view.min).min(view.max - pt).min_elem();
+        let mut marker = p.clone();
+        marker.multiply_opacity(opacity * smooth_range(edge, 6., 18.));
+        if i == 0 {
+            marker.circle_stroke(pt, 10., (2., t.a));
+        }
+        marker.circle(
+            pt,
+            if i == 0 { 5. } else { 3.5 },
+            if i == 0 { t.a } else { t.ink },
+            (1.4, t.surface),
+        );
+        markers.push((i, pt, marker));
+    }
+    if options.labels {
+        for (i, pt, marker) in markers {
+            let name = options.city(i);
+            let size = if i == 0 { 15. } else { 12. };
+            let dims = p.layout_no_wrap(name.into(), font(size), t.ink).size() + vec2(4., 2.);
+            if let Some(b) = place_label(pt, dims, if i == 0 { 13. } else { 6. }, &occupied, view) {
+                caption(
+                    &marker,
+                    b.center(),
+                    name,
+                    size,
+                    if i == 0 { t.a } else { t.ink },
+                );
+                occupied.push(b);
+            }
+        }
+    }
+    p.rect_stroke(view, 0, (1., t.grid), StrokeKind::Inside);
+    p.rect(zoom_box, 7, t.surface, (1., t.edge), StrokeKind::Inside);
+    for i in 0..2 {
+        if c.button(
+            ui,
+            r(zoom_box.left(), zoom_box.top() + 40. * i as f32, 40., 40.),
+            Some(6 + i),
+            "",
+            Kind::Plain,
+        ) {
+            cam.preview_zoom(&ctx, center, if i == 0 { 1.8 } else { 1. / 1.8 }, false);
+        }
+    }
+}
+impl Camera {
+    #[cfg(feature = "proof")]
+    pub fn preview_kyiv(&mut self, scale: f32) {
+        self.glide = None;
+        self.uv = self.window(
+            location_uv(Location::City(0))
+                - self.size * 0.5 / screen().size() / self.factor() / scale,
+            scale,
+        );
+    }
+    fn preview_zoom(&mut self, ctx: &Context, anchor: Pos2, factor: f32, wheel: bool) {
+        let span = self.glide.map_or(self.uv, |g| g.to).width();
+        self.zoom_by(ctx, anchor, factor.min((span * 8.).max(1.)), wheel);
+    }
+}
+
 fn backdrop(p: &Painter, art: &Art, camera: Camera, view: Rect) {
     let Some(tiles) = art.tiles().filter(|_| camera.scale() >= 1.55) else {
-        p.image(art.map.id(), view, camera.visible(), Color32::WHITE);
+        p.image(
+            art.map_layer(p.ctx(), locale::prefs().map.borders),
+            view,
+            raster(camera.visible()),
+            Color32::WHITE,
+        );
         return;
     };
+    draw_tiles(p, tiles, camera, view);
+}
+
+fn draw_tiles(p: &Painter, tiles: &[TextureHandle], camera: Camera, view: Rect) {
     for (i, tile) in tiles.iter().enumerate() {
-        let origin = pos2((i % 2) as f32 * 0.5, (i / 2) as f32 * 0.5);
+        let origin = pos2(
+            (i % 2) as f32 * 0.625 - 0.125,
+            (i / 2) as f32 * 0.625 - 0.125,
+        );
         let b = Rect::from_min_size(
-            camera.point(origin),
-            screen().size() * camera.factor() * 0.5 / camera.uv.size(),
+            view.min + camera.point(origin).to_vec2(),
+            screen().size() * camera.factor() * 0.625 / camera.uv.size(),
         );
         let clip = b.intersect(view);
         if clip.is_positive() {
@@ -260,14 +595,26 @@ fn backdrop(p: &Painter, art: &Art, camera: Camera, view: Rect) {
         }
     }
 }
-fn caption(p: &Painter, center: Pos2, name: &str, size: f32, color: Color32) {
+pub(super) fn caption(p: &Painter, center: Pos2, name: &str, size: f32, color: Color32) {
     let font = font(size);
     for off in [vec2(-1., 0.), vec2(1., 0.), vec2(0., -1.), vec2(0., 1.)] {
-        p.text(center + off, Align2::CENTER_CENTER, name, font.clone(), BG);
+        p.text(
+            center + off,
+            Align2::CENTER_CENTER,
+            name,
+            font.clone(),
+            tone().surface,
+        );
     }
     p.text(center, Align2::CENTER_CENTER, name, font, color);
 }
-fn place_label(pt: Pos2, size: Vec2, offset: f32, occupied: &[Rect], view: Rect) -> Option<Rect> {
+pub(super) fn place_label(
+    pt: Pos2,
+    size: Vec2,
+    offset: f32,
+    occupied: &[Rect],
+    view: Rect,
+) -> Option<Rect> {
     let x = size.x / 2. + offset;
     let y = size.y / 2. + offset + 1.;
     for delta in [
@@ -291,19 +638,33 @@ impl State {
     pub fn map(&mut self, ui: &mut Ui, art: &mut Art) -> Rect {
         let p = ui.painter().clone();
         let view = ui.max_rect();
+        let p = if self.atlas.enabled {
+            p.with_clip_rect(atlas::map_rect(view, self.compact))
+        } else {
+            p
+        };
+        self.camera.pixel_ratio = ui.ctx().pixels_per_point();
         self.camera.resize(view.size(), self.compact);
+        let options = locale::prefs().map;
+        if let Some(saved) = self.atlas.restore_view.take().filter(|_| options.remember) {
+            self.camera.restore(saved, self.compact);
+        }
         self.camera.update(ui.ctx());
         let extra = view.size() - screen().size();
-        let mut interactive = view;
+        let mut interactive = p.clip_rect();
         let edge = window::edge_width(ui.ctx());
         interactive.min.x += edge;
         interactive.max -= Vec2::splat(edge);
         let response = ui.interact(interactive, Id::new("map"), Sense::click_and_drag());
-        let mut occupied = panels(
-            extra,
-            self.compact,
-            self.query.primary.map(|_| self.location),
-        );
+        let mut occupied = if self.atlas.enabled {
+            crate::atlas::map_guards(view, self.compact)
+        } else {
+            panels(
+                extra,
+                self.compact,
+                self.query.primary.map(|_| self.location),
+            )
+        };
         if self.pending.is_some() {
             occupied.push(Rect::from_center_size(
                 pos2(view.center().x, 54.),
@@ -318,7 +679,7 @@ impl State {
             .hover_pos()
             .filter(|p| self.menu.is_none() && ui.is_enabled() && !over_panel(*p));
         if let Some(pt) = cursor {
-            if let Some(factor) = zoom::wheel_factor(ui) {
+            if let Some(factor) = options.wheel(ui) {
                 self.camera.zoom_by(ui.ctx(), pt, factor, true);
             }
             if response.double_clicked() {
@@ -334,6 +695,7 @@ impl State {
             }
         }
         if response.dragged()
+            && !interface::grabbing(ui.ctx())
             && let Some(start) = ui.input(|i| i.pointer.press_origin())
         {
             let local = ui
@@ -357,7 +719,9 @@ impl State {
             }
             backdrop(&p, art, self.camera, view);
         }
-        if scale >= 3.5 {
+        let street_alpha = street_opacity(ui.ctx(), scale);
+        let streets_active = scale >= 3.5;
+        if streets_active || street_alpha > 0. {
             let focus = cursor
                 .or_else(|| {
                     self.query
@@ -366,11 +730,21 @@ impl State {
                 })
                 .filter(|pt| view.contains(*pt))
                 .unwrap_or(view.center());
-            self.streets
-                .paint(&p, uv, view, destination.visible(), focus);
+            let mut street_painter = p.clone();
+            street_painter.multiply_opacity(street_alpha);
+            self.streets.paint(
+                &street_painter,
+                uv,
+                view,
+                destination.visible(),
+                focus,
+                !streets_active,
+            );
         } else {
             self.streets.pause();
         }
+        let mut overview_labels = p.clone();
+        overview_labels.multiply_opacity(1. - street_alpha);
         for (label, lat, lon) in [
             ("ПОЛЬЩА", 51.3, 22.65),
             ("РУМУНІЯ", 47.15, 25.4),
@@ -379,8 +753,19 @@ impl State {
             ("АЗОВСЬКЕ  МОРЕ", 46., 36.9),
         ] {
             let pt = self.camera.point(project(lat, lon));
-            if scale < 3.5 && view.contains(pt) && !over_panel(pt) {
-                center(&p, pt, label, 10., Color32::from_rgb(90, 113, 137));
+            if street_alpha < 1. && view.contains(pt) && !over_panel(pt) {
+                let name = if self.atlas.enabled && !options.ukrainian() {
+                    match label {
+                        "ПОЛЬЩА" => "POLAND",
+                        "РУМУНІЯ" => "ROMANIA",
+                        "МОЛДОВА" => "MOLDOVA",
+                        "ЧОРНЕ  МОРЕ" => "BLACK SEA",
+                        _ => "SEA OF AZOV",
+                    }
+                } else {
+                    label
+                };
+                center(&overview_labels, pt, name, 11., tone().mute);
             }
         }
         if let Some(pt) = cursor
@@ -394,7 +779,7 @@ impl State {
             ids.push(id)
         }
         for i in 0..CITIES.len() {
-            if (i < 28 || scale >= 1.35) && !ids.contains(&Location::City(i)) {
+            if (i < 28 || scale >= 1.55) && !ids.contains(&Location::City(i)) {
                 ids.push(Location::City(i));
             }
         }
@@ -423,11 +808,11 @@ impl State {
             let primary = Some(i) == self.query.primary;
             let secondary = Some(i) == self.query.comparison;
             let color = if primary {
-                GOLD
+                tone().a
             } else if secondary {
-                CYAN
+                tone().b
             } else {
-                FG
+                tone().ink
             };
             if primary {
                 let pulse = Motion::new(self, &p).series(0., "selected-point", i);
@@ -435,14 +820,21 @@ impl State {
                     p.circle_stroke(
                         pt,
                         20. + 22. * pulse,
-                        (2., GOLD.gamma_multiply(0.58 * (1. - pulse))),
+                        (2., tone().a.gamma_multiply(0.58 * (1. - pulse))),
                     );
                 }
                 explore::pin(&p, pt)
             } else {
-                p.circle(pt, if secondary { 6. } else { 4. }, color, (1.8, BG));
+                p.circle(
+                    pt,
+                    if secondary { 6. } else { 4. },
+                    color,
+                    (1.8, tone().surface),
+                );
             }
-            let size = if primary || secondary {
+            let size = if self.atlas.enabled && primary {
+                20.
+            } else if primary || secondary {
                 15.
             } else if matches!(i, Location::City(0..26)) {
                 13.
@@ -451,14 +843,33 @@ impl State {
             };
             let address;
             let label = match i {
-                Location::City(i) => LABELS[i],
+                Location::City(i) => {
+                    if self.atlas.enabled {
+                        options.city(i)
+                    } else {
+                        LABELS[i]
+                    }
+                }
                 _ => {
                     address = address::fit(&p, &self.addresses.label(i), size, 238.);
                     &address
                 }
             };
-            let dims = p.layout_no_wrap(label.to_owned(), font(size), FG).size() + vec2(5., 3.);
-            let rect = place_label(pt, dims, if primary { 24. } else { 9. }, &occupied, view);
+            let dims = p
+                .layout_no_wrap(label.to_owned(), font(size), tone().ink)
+                .size()
+                + vec2(5., 3.);
+            let rect = if options.labels || !matches!(i, Location::City(_)) {
+                place_label(
+                    pt,
+                    dims,
+                    if primary { 24. } else { 9. },
+                    &occupied,
+                    p.clip_rect(),
+                )
+            } else {
+                None
+            };
             if let Some(b) = rect {
                 caption(&p, b.center(), label, size, color);
                 occupied.push(b);
@@ -468,7 +879,7 @@ impl State {
                     || rect.is_some_and(|b| b.contains(pos)))
             {
                 hovered = Some(i);
-                p.circle_stroke(pt, 11., (1.5, GOLD));
+                p.circle_stroke(pt, 11., (1.5, tone().a));
             }
         }
         if let Some(i) = hovered
@@ -478,7 +889,14 @@ impl State {
             let (_, lat, lon) = i.info();
             egui_tooltip(
                 ui,
-                &format!("{}  ·  {lat:.6}° N   {lon:.6}° E", self.addresses.name(i)),
+                &format!(
+                    "{}  ·  {}",
+                    match i {
+                        Location::City(index) => options.city(index).to_owned(),
+                        _ => self.addresses.name(i),
+                    },
+                    locale::coords(lat, lon, 6)
+                ),
             );
         }
         if let Some(pt) = cursor
@@ -493,7 +911,7 @@ impl State {
             };
             ui.ctx().request_repaint();
             self.addresses.outside_until = 0.;
-            if !exact.in_ukraine() || !loc.in_ukraine() {
+            if (hovered.is_none() && !exact.in_ukraine()) || !loc.in_ukraine() {
                 ui.data_mut(|d| {
                     d.remove::<(Selection, Option<Location>, zoom::Timeline, bool)>(previous)
                 });
@@ -521,13 +939,28 @@ impl State {
             }
         }
         let time = ui.input(|i| i.time);
-        if self.addresses.outside_until > time {
-            let rect = Rect::from_center_size(pos2(view.center().x, 120.), vec2(303., 37.));
+        let remaining = self.addresses.outside_until - time;
+        if let Some((_, alpha)) = motion::popup(
+            ui.ctx(),
+            Id::new("outside-ukraine"),
+            (remaining > 0.18).then_some(()),
+            0.18,
+            0.18,
+        ) {
+            let mut p = p.clone();
+            p.multiply_opacity(alpha);
+            let rect = Rect::from_center_size(
+                pos2(
+                    p.clip_rect().center().x,
+                    120. - interface::travel(6.) * (1. - alpha),
+                ),
+                vec2(303., 37.),
+            );
             p.rect(
                 rect,
                 12,
-                BG,
-                (1., GOLD.gamma_multiply(0.5)),
+                tone().surface,
+                (1., tone().a.gamma_multiply(0.5)),
                 StrokeKind::Inside,
             );
             center(
@@ -535,15 +968,19 @@ impl State {
                 rect.center(),
                 "Select a location within Ukraine",
                 13.,
-                GOLD,
+                tone().a,
             );
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs_f64(
-                    self.addresses.outside_until - time,
-                ));
+            if remaining > 0.18 {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(remaining - 0.18));
+            }
         }
         // A scale bar in kilometres at the displayed latitude.
-        let pt = pos2(899. + extra.x, 840. + extra.y);
+        let pt = if self.atlas.enabled {
+            p.clip_rect().right_bottom() - vec2(150., 44.)
+        } else {
+            pos2(899. + extra.x, 840. + extra.y)
+        };
         let y = (NORTH - self.camera.at(pt).y as f64 * SPAN * 0.625).to_radians();
         let km_per_pixel = (111.32 * SPAN / y.cosh()) as f32 * uv.width() / view.width();
         let km = [
@@ -553,21 +990,24 @@ impl State {
         .find(|k| k / km_per_pixel <= 114.)
         .unwrap_or(0.01);
         let w = km / km_per_pixel;
-        p.hline(pt.x..=pt.x + w, pt.y, (1., MID));
+        p.hline(pt.x..=pt.x + w, pt.y, (1., tone().mute));
         for x in [pt.x, pt.x + w] {
-            p.vline(x, (pt.y - 4.)..=pt.y, (1., MID));
+            p.vline(x, (pt.y - 4.)..=pt.y, (1., tone().mute));
         }
         mono(
             &p,
             pt.x,
             pt.y - 14.,
             if km < 1. {
-                format!("{:.0} m", km * 1000.)
+                format!("{:.0} {}", km * 1000., if locale::uk() { "м" } else { "m" })
             } else {
-                format!("{km} km")
+                format!("{km} {}", if locale::uk() { "км" } else { "km" })
             },
-            MID,
+            tone().mute,
         );
+        if self.atlas.enabled {
+            return uv;
+        }
         let strip = attribution(extra.y);
         p.rect_filled(strip, 7, Color32::from_black_alpha(160));
         let osm = "© OpenStreetMap contributors";
@@ -576,9 +1016,12 @@ impl State {
             Align2::CENTER_CENTER,
             format!("{osm} · geoBoundaries   /   Natural Earth   /   GeoNames"),
             font(11.),
-            MID,
+            tone().mute,
         );
-        let width = p.layout_no_wrap(osm.into(), font(11.), MID).size().x;
+        let width = p
+            .layout_no_wrap(osm.into(), font(11.), tone().mute)
+            .size()
+            .x;
         let credit = r(source.left(), strip.top(), width, strip.height());
         if ui
             .interact(credit, Id::new("osm-credit"), Sense::click())
@@ -595,7 +1038,7 @@ impl State {
             tip.center(),
             "Click to select    ·    Shift + click for exact point    ·    Right-click to compare",
             11.,
-            FG,
+            tone().ink,
         );
         uv
     }
@@ -696,6 +1139,141 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn streets_fade_both_ways_and_reverse_without_a_jump() {
+        let ctx = Context::default();
+        let mut tick = 0;
+        let mut frame = |scale| {
+            tick += 1;
+            let mut opacity = 0.;
+            let _ = ctx.run(
+                RawInput {
+                    time: Some(tick as f64 / 60.),
+                    ..Default::default()
+                },
+                |ctx| opacity = street_opacity(ctx, scale),
+            );
+            opacity
+        };
+        assert_eq!(frame(3.4), 0.);
+        for _ in 0..10 {
+            frame(3.6);
+        }
+        let partial = frame(3.6);
+        assert!(partial > 0. && partial < 1.);
+        assert!((frame(3.4) - partial).abs() < 0.15);
+        for _ in 0..30 {
+            frame(3.6);
+        }
+        assert_eq!(frame(3.6), 1.);
+        for _ in 0..10 {
+            frame(3.4);
+        }
+        let partial = frame(3.4);
+        assert!(partial > 0. && partial < 1.);
+        for _ in 0..30 {
+            frame(3.4);
+        }
+        assert_eq!(frame(3.4), 0.);
+        assert_eq!(frame(32.), 1.);
+    }
+    #[test]
+    fn preview_cities_fade_in_by_zoom_group() {
+        let ctx = Context::default();
+        let frame = |time, zoom| {
+            let mut values = [0.; 4];
+            let _ = ctx.run(
+                RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ctx| values = city_opacities(ctx, zoom),
+            );
+            values
+        };
+        let count = |values: [f32; 4]| {
+            (0..CITIES.len())
+                .filter(|&i| values[city_group(i)] > 0.)
+                .count()
+        };
+        assert_eq!(count(frame(0., 1.)), 5);
+        let mut intermediate = false;
+        for n in 1..=20 {
+            let opacity = frame(n as f64 / 60., 1.3)[1];
+            intermediate |= opacity > 0. && opacity < 1.;
+        }
+        assert!(intermediate);
+        let first = frame(0.4, 1.3);
+        assert_eq!(first[1], 1.);
+        assert!(count(first) > 5 && count(first) < 28);
+        for (t, z, expected) in [(1., 1.9, 28), (2., 2.8, CITIES.len()), (3., 1., 5)] {
+            for n in 0..=20 {
+                frame(t + n as f64 / 60., z);
+            }
+            assert_eq!(count(frame(t + 0.4, z)), expected);
+        }
+    }
+    #[test]
+    fn map_sensitivity_scales_wheel_without_affecting_chart_zoom() {
+        let ctx = Context::default();
+        let input = RawInput {
+            events: vec![Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0., 80.),
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                let original = zoom::wheel_factor(ui).unwrap();
+                assert!(original > 1.);
+                for sensitivity in [50, 100, 200] {
+                    let options = Options {
+                        sensitivity,
+                        ..Default::default()
+                    };
+                    let expected = original.powf(sensitivity as f32 / 100.);
+                    assert!((options.wheel(ui).unwrap() - expected).abs() < 0.0001);
+                }
+                assert_eq!(zoom::wheel_factor(ui), Some(original));
+            });
+        });
+    }
+    #[test]
+    fn bookmark_keeps_geographic_center_across_window_sizes() {
+        let mut cam = Camera {
+            atlas: true,
+            ..Default::default()
+        };
+        cam.reset(false);
+        assert_eq!(cam.bookmark(false), None);
+        cam.locate(Location::City(0), false, 23.);
+        let [x, y, z] = cam.bookmark(false).unwrap();
+        cam.resize(vec2(1750., 1010.), true);
+        cam.restore([x, y, z], true);
+        let [a, b, c] = cam.bookmark(true).unwrap();
+        assert!((x - a).abs() < 0.00001 && (y - b).abs() < 0.00001 && (z - c).abs() < 0.001);
+    }
+    #[test]
+    fn options_validate_saved_values_and_label_language() {
+        let mut options = Options {
+            language: 2,
+            sensitivity: 51,
+            position: Some([0., 0., -1.]),
+            ..Default::default()
+        };
+        options.validate();
+        assert_eq!(options.sensitivity, 100);
+        assert_eq!(options.position, None);
+        assert_eq!(options.city(0), "Київ");
+        options.language = 1;
+        assert_eq!(options.city(0), "Kyiv");
+        options.position = Some([0.5, 0.5, 4.]);
+        options.remember = false;
+        options.validate();
+        assert_eq!(options.position, None);
+    }
     #[test]
     fn credits_follow_the_chart_and_click_guard_on_resize() {
         for extra in [Vec2::ZERO, vec2(204., 0.), vec2(0., 150.)] {
@@ -849,6 +1427,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn street_entry_uses_native_physical_pixels() {
+        for pixel_ratio in [0.8, 1., 1.25, 1.5, 2.] {
+            let mut camera = Camera {
+                pixel_ratio,
+                atlas: true,
+                ..Default::default()
+            };
+            camera.streets(Location::City(22), false);
+            let width = WIDTH * camera.scale() * pixel_ratio * 360. / SPAN as f32;
+            let z = (width / 256.).log2().round();
+            assert!((width / z.exp2() - 256.).abs() < 0.25);
+        }
+    }
     #[test]
     fn street_selection_round_trip_after_zoom_and_resize() {
         for size in [vec2(1440., 900.), vec2(1635.5, 900.), vec2(1440., 1080.)] {

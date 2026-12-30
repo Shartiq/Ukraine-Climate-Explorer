@@ -1,5 +1,5 @@
 use crate::data::{Points, Report};
-use crate::theme::{BLUE, DIM as MUTED, FG, GOLD, ORANGE, curve, white};
+use crate::theme::{curve, tone, white};
 use crate::zoom::Timeline;
 use chrono::Days;
 use eframe::egui::*;
@@ -118,11 +118,11 @@ impl Chart {
                     label(r.query.comparison.unwrap()),
                     label(r.query.primary)
                 ),
-                GOLD,
+                tone().a,
                 &r.difference,
             ));
         } else {
-            for (i, (city, color)) in r.cities.iter().zip([ORANGE, BLUE]).enumerate() {
+            for (i, (city, color)) in r.cities.iter().zip([tone().hot, tone().cold]).enumerate() {
                 lines.push((
                     label(if i == 0 {
                         r.query.primary
@@ -162,7 +162,7 @@ impl Chart {
             } else {
                 format!("{name} – {period} temperature")
             };
-            let galley = p.layout_no_wrap(label, FontId::proportional(12.), FG);
+            let galley = p.layout_no_wrap(label, FontId::proportional(12.), tone().ink);
             let x = if i == 0 {
                 area.left() + 14.
             } else {
@@ -174,11 +174,19 @@ impl Chart {
                 Color32::TRANSPARENT,
                 (3., *color),
             );
-            p.galley(pos2(x, area.top() - 17. - galley.size().y / 2.), galley, FG);
+            p.galley(
+                pos2(x, area.top() - 17. - galley.size().y / 2.),
+                galley,
+                tone().ink,
+            );
         }
-        let g = p.layout_no_wrap("TEMPERATURE · °C".into(), FontId::proportional(11.), MUTED);
+        let g = p.layout_no_wrap(
+            "TEMPERATURE · °C".into(),
+            FontId::proportional(11.),
+            tone().soft,
+        );
         let pos = pos2(outer.left(), area.center().y + g.size().x / 2.);
-        p.add(epaint::TextShape::new(pos, g, MUTED).with_angle(-std::f32::consts::FRAC_PI_2));
+        p.add(epaint::TextShape::new(pos, g, tone().soft).with_angle(-std::f32::consts::FRAC_PI_2));
         if area.width() < 80. || area.height() < 50. {
             return;
         }
@@ -199,7 +207,7 @@ impl Chart {
                 Align2::CENTER_CENTER,
                 "No overlapping readings",
                 FontId::proportional(17.),
-                MUTED,
+                tone().soft,
             );
             return;
         }
@@ -231,7 +239,7 @@ impl Chart {
                 Align2::RIGHT_CENTER,
                 format!("{t:.1}"),
                 FontId::monospace(11.),
-                MUTED,
+                tone().soft,
             );
         }
         if min < 0. && max > 0. {
@@ -259,7 +267,7 @@ impl Chart {
                 Align2::CENTER_TOP,
                 date.format("%d.%m.%Y"),
                 FontId::monospace(11.),
-                MUTED,
+                tone().soft,
             );
         }
         let mut clip = area;
@@ -315,7 +323,7 @@ impl Chart {
             }
         }
         if !hint.is_empty() {
-            response.on_hover_text_at_pointer(hint);
+            crate::data_tip(ui, &hint);
         }
     }
 }

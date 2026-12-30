@@ -1,18 +1,31 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod about;
 mod address;
 mod analytics;
+mod atlas;
 mod border;
 mod chart;
 mod data;
 mod dropdown;
 mod explore;
+mod failure;
 mod files;
+mod interface;
 mod library;
+mod locale;
+mod units;
+use locale::tr;
 mod map;
 mod motion;
 mod notice;
+mod palette;
+#[cfg(feature = "proof")]
+mod proof;
+mod reveal;
+mod storage;
 mod streets;
 mod theme;
+mod updates;
 mod window;
 mod zoom;
 use chart::{Chart, Mode};
@@ -20,23 +33,38 @@ use chrono::{Datelike, NaiveDate};
 use data::{CITIES, Location, METRICS, Points, Query, Report, Selection, UNITS, mean};
 use dropdown::Source;
 use eframe::egui::*;
+use failure::{Failure, Retry};
 use motion::Motion;
 use notice::Notice;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use theme::*;
 
 fn main() -> eframe::Result {
+    failure::startup();
     eframe::run_native(
-        "Ukraine Climate Explorer",
+        "UCE Atlas",
         eframe::NativeOptions {
-            viewport: window::viewport(),
+            viewport: {
+                let viewport = window::viewport();
+                #[cfg(feature = "proof")]
+                let viewport = if proof::dpi_mode() {
+                    viewport
+                        .with_clamp_size_to_monitor_size(false)
+                        .with_inner_size([1920., 1080.])
+                } else {
+                    viewport
+                };
+                viewport
+            },
             ..Default::default()
         },
         Box::new(|cc| {
             fonts(&cc.egui_ctx);
+            let state = State::atlas_boot(&cc.egui_ctx);
+            apply_fonts(&cc.egui_ctx);
             Ok(Box::new(Explorer {
                 art: Art::new(&cc.egui_ctx),
-                state: State::new(),
+                state,
             }))
         }),
     )
@@ -51,6 +79,7 @@ enum Page {
     Analyze,
     Trends,
     Saved,
+    Settings,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 enum Menu {
@@ -62,14 +91,19 @@ enum Menu {
     Metric,
     Years,
     Baseline,
+    Aggregation,
+    Season,
 }
 struct Pending {
-    rx: Receiver<Result<Report, String>>,
+    rx: Receiver<Result<Report, data::LoadError>>,
     trend: bool,
+    query: Query,
 }
 struct State {
+    atlas: atlas::Settings,
     page: Page,
     shown_page: Option<Page>,
+    page_entered: f64,
     entered: f64,
     data_entered: f64,
     query: Selection,
@@ -91,14 +125,18 @@ struct State {
     aggregation: usize,
     trends: analytics::Trends,
     library: library::Library,
+    storage: storage::Storage,
+    updates: updates::Updates,
 }
 impl State {
     fn new() -> Self {
         let mut chart = Chart::default();
         chart.mode = Mode::Monthly;
         Self {
+            atlas: Default::default(),
             page: Page::Explore,
             shown_page: None,
+            page_entered: -10.,
             entered: -10.,
             data_entered: -10.,
             query: Selection::default(),
@@ -120,6 +158,8 @@ impl State {
             aggregation: 1,
             trends: analytics::Trends::new(),
             library: library::Library::load(),
+            storage: storage::Storage::load(),
+            updates: updates::Updates::load(),
         }
     }
     fn load(&mut self, ctx: &Context, trend: bool) {
@@ -135,7 +175,11 @@ impl State {
             return;
         };
         let (tx, rx) = mpsc::channel();
-        self.pending = Some(Pending { rx, trend });
+        self.pending = Some(Pending {
+            rx,
+            trend,
+            query: q,
+        });
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(q.load());
@@ -143,22 +187,44 @@ impl State {
         });
     }
     fn poll(&mut self) {
+        if self.message.is_some() {
+            return;
+        }
         let Some(task) = &self.pending else { return };
-        match task.rx.try_recv() {
+        let result = match task.rx.try_recv() {
             Err(TryRecvError::Empty) => return,
-            Err(_) => self.message = Some(Notice::Error("Loading interrupted".into())),
-            Ok(Err(e)) => self.message = Some(Notice::Error(e)),
-            Ok(Ok(r)) if task.trend => {
+            Err(_) => Err(data::LoadError(None, data::Problem::Interrupted)),
+            Ok(result) => result,
+        };
+        let task = self.pending.take().unwrap();
+        let current = if task.trend {
+            self.trends.query()
+        } else {
+            self.query.request()
+        };
+        if current != Some(task.query) {
+            return;
+        }
+        match result {
+            Err(e) => self.message = Some(Failure::load(e, task.trend)),
+            Ok(r) if task.trend => {
                 self.trends.set_report(r);
                 self.trends.zoom = Default::default();
             }
-            Ok(Ok(r)) => {
+            Ok(r) => {
+                if let Some(place) = r.query.comparison
+                    && r.cities[1].stats.is_none()
+                {
+                    self.message = Some(Failure::load(
+                        data::LoadError(Some(place), data::Problem::Empty),
+                        false,
+                    ));
+                }
                 self.chart.reset(r.cities.len() == 2);
                 self.analyze_zoom = Default::default();
                 self.report = Some(r);
             }
         }
-        self.pending = None;
     }
     fn current(&self) -> Option<&Report> {
         self.report
@@ -172,6 +238,7 @@ impl State {
         self.chart = Chart::default();
         self.analyze_zoom = Default::default();
         self.chart.mode = Mode::Monthly;
+        self.atlas.restore_view = None;
         self.camera.reset(false);
         self.compact = false;
         self.metric = 0;
@@ -186,11 +253,9 @@ impl State {
             r(0., 0., 1., 1.),
             Color32::WHITE,
         );
-        if hit(ui, r(44., 44., 69., 64.))
-            .on_hover_text("Reset all")
-            .clicked()
-            && self.pending.is_none()
-        {
+        let reset = hit(ui, r(44., 44., 69., 64.));
+        hover_hint(ui, &reset, "Reset all");
+        if reset.clicked() && self.pending.is_none() {
             let from = self.camera.uv;
             self.reset();
             self.camera.transition_from(ui.ctx(), from, false);
@@ -234,18 +299,121 @@ impl State {
     }
 }
 fn egui_tooltip(ui: &Ui, msg: &str) {
-    show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), Id::new(msg), |ui| {
-        ui.label(msg);
-    });
+    if interface::options().tooltips {
+        data_tip(ui, msg);
+    }
+}
+
+fn data_tip(ui: &Ui, msg: &str) {
+    if ui.is_enabled()
+        && let Some(point) = ui.ctx().pointer_hover_pos()
+    {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(Id::new("pointer-tip-request"), (tr(msg).to_owned(), point))
+        });
+    }
+}
+
+fn hover_hint(ui: &Ui, response: &Response, msg: &str) {
+    if interface::options().tooltips && response.hovered() && !response.is_pointer_button_down_on()
+    {
+        let delay = 0.32;
+        let elapsed = ui.input(|i| i.pointer.time_since_last_movement()) as f32;
+        if elapsed >= delay {
+            egui_tooltip(ui, msg);
+        } else {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f32(delay - elapsed));
+        }
+    }
+}
+
+fn paint_tooltip(ctx: &Context, blocked: bool) {
+    let request = ctx.data_mut(|d| d.remove_temp::<(String, Pos2)>(Id::new("pointer-tip-request")));
+    let Some(((msg, point), alpha)) = motion::popup(
+        ctx,
+        Id::new("pointer-tip"),
+        request.filter(|_| !blocked),
+        0.13,
+        0.12,
+    ) else {
+        return;
+    };
+    let mut p = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("pointer-tip")));
+    p.set_opacity(alpha);
+    let t = tone();
+    let bounds = ctx.screen_rect().shrink(8.);
+    let text = ctx.fonts(|f| f.layout(msg, font(13.), t.ink, 340.));
+    let size = text.size() + vec2(22., 14.);
+    let x = (point.x + 12.).clamp(bounds.left(), (bounds.right() - size.x).max(bounds.left()));
+    let y = if point.y + 22. + size.y > bounds.bottom() {
+        point.y - size.y - 12.
+    } else {
+        point.y + 22.
+    };
+    let b = Rect::from_min_size(pos2(x, y + interface::travel(3.) * (1. - alpha)), size);
+    p.rect(b, 7, t.paper, (1., t.edge), StrokeKind::Inside);
+    p.galley(b.min + vec2(11., 7.), text, t.ink);
 }
 impl eframe::App for Explorer {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let mut prefs = self
+            .state
+            .atlas
+            .pending_locale
+            .unwrap_or_else(locale::prefs);
+        if prefs.map.remember {
+            prefs.map.position = self
+                .state
+                .atlas
+                .restore_view
+                .or_else(|| self.state.camera.bookmark(self.state.compact));
+        } else {
+            prefs.map.position = None;
+        }
+        if prefs != locale::prefs() {
+            if let Err(error) = locale::save(prefs) {
+                failure::log("map preferences", error.kind());
+            }
+        }
+    }
+    #[cfg(feature = "proof")]
+    fn raw_input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
+        if proof::latency_mode() {
+            proof::inject_click(ctx, input);
+            return;
+        }
+        if std::env::args().any(|arg| arg == "--switch-proof") {
+            input.system_theme = Some(Theme::Dark);
+            return;
+        }
+        if proof::dpi_mode() {
+            proof::scale_input(ctx, input);
+            return;
+        }
+        // Exercise the hover path over March in the bundled 1440x900 demo.
+        if self.state.page == Page::Explore && self.state.current().is_some() {
+            input
+                .events
+                .push(Event::PointerMoved(pos2(1182., 392.) + window::offset(ctx)));
+        }
+    }
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         #[cfg(windows)]
         window::native_corners(ctx, _frame);
+        #[cfg(feature = "proof")]
+        self.proof(ctx);
         self.frame(ctx);
+        #[cfg(feature = "proof")]
+        if proof::latency_mode() {
+            proof::sample_switch(ctx);
+        }
+        self.state.storage_dialog(ctx, _frame);
         // Run the native owner-modal dialog outside the dashboard's UI pass.
         if std::mem::take(&mut self.state.export_requested) {
-            self.state.export(|name| files::choose_csv(_frame, name));
+            let dir = self.state.storage.folder();
+            self.state
+                .export(|name| files::choose_csv(_frame, name, &dir));
             ctx.request_repaint();
         }
     }
@@ -257,9 +425,23 @@ impl Explorer {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!fullscreen));
         }
         let a = &mut self.state;
+        if let Some(p) = a.atlas.pending_locale.take() {
+            let previous_language = locale::uk();
+            if let Err(e) = locale::save(p) {
+                a.message = Some(Failure::write("Could not save settings", &e, None));
+            }
+            if locale::uk() != previous_language {
+                a.entered = ctx.input(|i| i.time);
+            }
+        }
+        apply_fonts(ctx);
+        a.storage_update(ctx);
+        a.updates.tick(ctx);
+        a.atlas_update(ctx, &mut self.art);
         let loading = a.pending.as_ref().map(|task| task.trend);
         a.poll();
-        if a.menu.is_none()
+        if a.page != Page::Settings
+            && a.menu.is_none()
             && a.message.is_none()
             && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F))
         {
@@ -292,30 +474,34 @@ impl Explorer {
         }
         let offset = window::offset(ctx);
         let size = ctx.screen_rect().size() - offset;
+        let workspace_page = a.page;
+        let (bounds, shift) = interface::layout(ctx, a, size, offset);
         // Keep the map, page layouts and their hit targets in content coordinates.
         ctx.set_transform_layer(
             LayerId::background(),
-            emath::TSTransform::from_translation(offset),
+            emath::TSTransform::from_translation(offset - shift),
         );
-        let scale = (size.x / 1440.).min(size.y / 900.);
+        let scale = (size.x / 1440.).min(size.y / 900.) * interface::options().factor();
         if scale > 0. && (scale - 1.).abs() > 0.002 {
             ctx.set_zoom_factor(ctx.zoom_factor() * scale);
         }
         CentralPanel::default()
-            .frame(Frame::new().fill(BG))
+            .frame(Frame::new().fill(tone().surface))
             .show(ctx, |ui| {
-                let bounds = Rect::from_min_size(Pos2::ZERO, size.max(vec2(1440., 900.)));
                 let mut board = ui.new_child(UiBuilder::new().max_rect(bounds));
                 let ui = &mut board;
                 ui.set_clip_rect(bounds);
+                ui.painter().rect_filled(bounds, 0, tone().surface);
                 a.picker.begin();
-                if a.message.is_some() {
-                    ui.disable();
-                }
+                // Modal owns input blocking. Disabling the entire UI here would
+                // instantly grey the page before the animated backdrop appears.
                 let uv = if a.page == Page::Explore {
                     Some(a.map(ui, &mut self.art))
                 } else {
                     a.streets.pause();
+                    if a.page == Page::Settings && a.atlas.tab == atlas::SettingsTab::Map {
+                        self.art.prepare_detail(ctx);
+                    }
                     None
                 };
                 let c = Canvas {
@@ -324,39 +510,76 @@ impl Explorer {
                     art: &self.art,
                     uv,
                 };
-                a.sidebar(ui, &c);
+                if a.atlas.enabled {
+                    a.atlas_rail(ui, &c)
+                } else {
+                    a.sidebar(ui, &c);
+                }
+                if workspace_page != a.page && interface::options().factor() > 1. {
+                    ctx.request_discard("Reset enlarged workspace");
+                    return;
+                }
                 if Some(a.page) != a.shown_page {
                     a.shown_page = Some(a.page);
+                    a.page_entered = now;
                     a.entered = now;
                     a.data_entered = now - 10.;
                 }
-                match a.page {
-                    Page::Explore => a.explore(ui, &c),
-                    Page::Analyze => a.analyze(ui, &c),
-                    Page::Trends => a.trends(ui, &c),
-                    Page::Saved => a.saved(ui, &c),
+                if a.atlas.enabled {
+                    a.atlas_page(ui, &c);
+                } else {
+                    match a.page {
+                        Page::Explore => a.explore(ui, &c),
+                        Page::Analyze => a.analyze(ui, &c),
+                        Page::Trends => a.trends(ui, &c),
+                        Page::Saved => a.saved(ui, &c),
+                        Page::Settings => a.atlas_page(ui, &c),
+                    }
                 }
                 a.dropdown(ctx, &c);
                 let busy = a.pending.is_some();
-                let strength = ctx.animate_bool_with_time(Id::new("busy"), busy, 0.17);
-                if strength > 0. {
+                if let Some((_, strength)) =
+                    motion::popup(ctx, Id::new("busy"), busy.then_some(()), 0.17, 0.16)
+                {
                     let anchor = if a.page == Page::Explore {
-                        pos2(bounds.center().x, 54.)
+                        pos2(size.x * 0.5, 54.)
                     } else {
-                        pos2(bounds.center().x, bounds.bottom() - 48.)
+                        pos2(size.x * 0.5, size.y - 48.)
                     };
-                    loading_indicator(ctx, anchor + offset, now as f32, strength, busy);
+                    loading_indicator(ctx, anchor + offset, now as f32, strength);
                 }
                 if Some(a.page) != a.shown_page {
                     ctx.request_repaint();
                 }
             });
+        if workspace_page == a.page {
+            interface::scroll(ctx, a, bounds.size() - size, shift);
+        }
+        a.update_toast(ctx, &self.art);
+        paint_tooltip(ctx, a.message.is_some() || a.menu.is_some());
         if let Some(message) = &mut a.message
             && message.show(ctx, &self.art, files::open_folder)
         {
-            a.message = None;
+            match a.message.take() {
+                Some(Notice::Confirm {
+                    accepted: true,
+                    operation,
+                    ..
+                }) => a.storage_confirm(ctx, operation),
+                Some(Notice::Error(f)) if f.accepted => match f.retry {
+                    Some(Retry::Load(trend)) => a.load(ctx, trend),
+                    Some(Retry::Export) => a.export_requested = true,
+                    Some(Retry::Save(location)) => a.save(location),
+                    None => (),
+                },
+                _ => (),
+            }
         }
         window::show(ctx, offset);
+        a.atlas.paint_transition(ctx);
+        if interface::grabbing(ctx) {
+            ctx.set_cursor_icon(CursorIcon::Grabbing);
+        }
     }
 }
 

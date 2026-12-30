@@ -19,3 +19,12 @@ __pycache__/
 /saved.json
 /saved.tmp
 /osm/
+
+# Windows installer
+/dist/
+
+# Local preview builds, captures and archives
+/Windows-x64*/
+/UCE-Atlas-*.zip
+/*.png
+/Atlas-switch-latency.csv

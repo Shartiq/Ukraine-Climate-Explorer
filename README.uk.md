@@ -82,7 +82,7 @@
 
 ## Швидкий старт
 
-**Просто хочете користуватися?** Завантажте `UkraineClimateExplorer.exe` з [останнього релізу](https://github.com/Shartiq/Ukraine-Climate-Explorer/releases/latest) і запустіть. Встановлення, Rust і .NET не потрібні.
+**Тестові збірки Atlas** доступні в [GitHub Actions](https://github.com/Shartiq/Ukraine-Climate-Explorer/actions/workflows/windows.yml). Відкрийте успішний запуск для гілки Atlas і завантажте архів `UCE-Atlas-Windows-x64` з інсталятором та контрольною сумою SHA-256. Архів зберігається 14 днів. Знімки екрана вище показують попередню версію.
 
 ### Збирання з вихідного коду
 
@@ -100,7 +100,7 @@ cargo run --release --locked
 cargo build --release --locked
 ```
 
-Готовий файл: `target\release\UkraineClimateExplorer.exe`. Карти, шрифти й піктограми вбудовано в нього, тож він працює на комп'ютері без Rust і .NET.
+Готовий файл: `target\release\UCE-Atlas.exe`. Карти, шрифти й піктограми вбудовано в нього, тож він працює на комп'ютері без Rust і .NET.
 
 ### Перша хвилина в застосунку
 

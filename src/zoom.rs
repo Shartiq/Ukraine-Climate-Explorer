@@ -30,8 +30,13 @@ impl<T> Glide<T> {
     // Interpolate at constant relative scale. Mixing position with the same
     // fraction keeps the point under the pointer fixed throughout the glide.
     pub fn fraction(self, ctx: &Context) -> f32 {
+        if crate::interface::options().reduced {
+            return 1.;
+        }
         let ratio = self.ratio;
-        let t = ((ctx.input(|i| i.time) - self.start) / self.duration).clamp(0., 1.) as f32;
+        let t = ((ctx.input(|i| i.time) - self.start) * crate::interface::speed() as f64
+            / self.duration)
+            .clamp(0., 1.) as f32;
         if t >= 1. {
             return 1.;
         }
@@ -58,7 +63,10 @@ pub(super) fn next_span(current: f32, target: f32, factor: f32, minimum: f32, wh
 
 pub(super) fn wheel_factor(ui: &Ui) -> Option<f32> {
     // Use the actual gesture once, not an egui smoothing tail at a new pointer position.
-    let dy = ui.input(|i| i.raw_scroll_delta.y);
+    let dy = ui.input_mut(|i| {
+        i.smooth_scroll_delta.y = 0.;
+        i.raw_scroll_delta.y
+    });
     (dy.abs() > 0.01).then(|| (dy * 0.006).clamp(-2., 2.).exp())
 }
 
@@ -106,6 +114,12 @@ impl Timeline {
     }
     fn animate(&mut self, ctx: &Context, to: Axis, wheel: bool) {
         if self.glide.map_or(self.view, |g| g.to) == to {
+            return;
+        }
+        if crate::interface::options().reduced {
+            self.view = to;
+            self.glide = None;
+            ctx.request_repaint();
             return;
         }
         self.glide = Some(Glide::new(

@@ -6,9 +6,15 @@ from PIL import Image, ImageDraw, ImageFilter
 from pathlib import Path
 D = Path(__file__).resolve().parents[1] / 'assets'
 SOURCE = Path(sys.argv[1])
+atlas = '--atlas-base' in sys.argv
 W, H = (8192, 5120)
 # Web Mercator overview bounds, shared with the runtime projection.
 WEST, NORTH, SPAN = 16.3, 63.62, 36.5
+
+if atlas:
+    WEST -= SPAN / 8
+    NORTH += SPAN * 0.625 / 8
+    SPAN *= 1.25
 
 def point(pt):
     x, y = pt[:2]
@@ -16,7 +22,7 @@ def point(pt):
 
 def load(name):
     return json.load(open(SOURCE / (name + '.json'), encoding='utf8'))['features']
-bounds = box(WEST - 0.1, 37, WEST + SPAN + 0.1, 55)
+bounds = box(WEST - 0.1, 34 if atlas else 37, WEST + SPAN + 0.1, 57 if atlas else 55)
 
 def pieces(g):
     if g.is_empty:
@@ -56,6 +62,42 @@ for name, lat, lon in cities:
     covered.update(inside)
 print(f"Validated {len(cities)} cities across {len(covered)} regions")
 assert len(covered) == 27 and len(cities) >= 50
+# Render the same geographic gutter as map::raster, without subdivision strokes.
+if atlas:
+    palettes = [
+        "c3dff2 ecf1f6 f8fcff bacadd dee6ef e7eef4 b3d3ea 83bae1 a5bed5",
+        "c5e0da eee9da fff8e7 cfc5ac e5dfcd f1ead8 b0cdc2 7cb5ae c8b699",
+        "0b1d32 0e1520 1a3046 2d3e53 16202e 223950 234460 366b96 4c6b86",
+        "1d1c35 181521 37283f 372a44 201b2a 403049 403a54 625880 705781",
+    ]
+    layer = Image.new("P", (W,H), 0)
+    painter = ImageDraw.Draw(layer)
+    draw(painter, land, 1)
+    for f in load("admin_0_boundary_lines_land"):
+        draw(painter, cut(shape(f["geometry"])), stroke=3, w=5)
+    draw(painter, ua, 2)
+    for dataset, colour, width in [("roads",4,2), ("rivers_lake_centerlines",6,4)]:
+        for f in load(dataset):
+            g = shape(f["geometry"])
+            if not g.intersects(bounds) or f["properties"].get("type") == "Ferry":
+                continue
+            g = cut(g)
+            draw(painter, g, stroke=colour, w=width)
+            inner = 3 if colour == 4 else (6 if f["properties"]["scalerank"] < 6 else 4)
+            draw(painter, g.intersection(ua), stroke=colour+1, w=inner)
+    for f in load("lakes"):
+        if "kakhov" not in str(f["properties"].get("name")).lower():
+            draw(painter, cut(shape(f["geometry"])), 0)
+    draw(painter, ua.simplify(0.004), stroke=8, w=8)
+    for i, colours in enumerate(palettes):
+        layer.putpalette(bytes.fromhex(colours))
+        base = layer.convert("RGB").resize((4096,2560), Image.Resampling.BOX)
+        base.resize((2048,1280), Image.Resampling.BOX).save(D / f"base{i}map.png")
+        for j in range(4):
+            x, y = j%2*2048, j//2*1280
+            base.crop((x,y,x+2048,y+1280)).save(D / f"base{i}q{j}.png")
+    sys.exit()
+
 # Each ring is a little-endian vertex count followed by (longitude,
 # latitude) pairs in signed microdegrees. Preserve the unsimplified outline.
 with (D / 'ukraine.bin').open('wb') as stream:

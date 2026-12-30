@@ -19,6 +19,7 @@ pub(super) struct Picker {
     shown: Option<(Menu, Rect)>,
     began: f64,
     closing: Option<(f64, f32)>,
+    outgoing: Option<(f64, Menu, Vec<epaint::ClippedShape>)>,
     range: RangePicker,
 }
 impl Picker {
@@ -42,44 +43,12 @@ impl Picker {
         self.anchor(menu, Source::Field, b);
         let open = self.shown == Some((menu, b)) && self.closing.is_none();
         let res = hit(ui, b);
-        let ctx = ui.ctx();
-        let id = Id::new(("field", menu));
-        let hover = ctx.animate_bool_with_time(
-            id.with("hover"),
-            ctx.pointer_hover_pos()
-                .is_some_and(|pt| b.contains(pt - window::offset(ctx)))
-                || res.has_focus(),
-            0.16,
-        );
-        let active = ctx.animate_bool_with_time(id.with("open"), open, 0.23);
         let p = &c.p;
-        let rad = if b.height() < 38. { 9 } else { 11 };
-        let glow = 0.045 * hover + 0.105 * active;
-        if glow > 0. {
-            p.add(
-                epaint::RectShape::filled(b, rad, GOLD.gamma_multiply(glow)).with_blur_width(17.),
-            );
-        }
-        p.rect(
-            b,
-            rad,
-            white((15. + hover * 11.) as u8),
-            (1., white((32. + hover * 24.) as u8)),
-            StrokeKind::Inside,
-        );
-        p.rect_stroke(
-            b,
-            rad,
-            (1., GOLD.gamma_multiply(0.66 * active)),
-            StrokeKind::Inside,
-        );
-        let ink = FG.lerp_to_gamma(GOLD, active);
+        let (shape, ink) = control(p, b, &res, Kind::Normal, open);
+        p.add(shape);
         let margin = if menu == Menu::Mode { 15. } else { 21. };
         c.icon(icon, b.left_center() + vec2(margin, 0.), 17., ink);
-        let pivot = b.right_center() - vec2(15., 0.);
-        let rotation = emath::Rot2::from_angle(std::f32::consts::PI * active);
-        let pts = [vec2(-4., -2.), vec2(0., 2.), vec2(4., -2.)].map(|v| pivot + rotation * v);
-        p.add(Shape::line(pts.to_vec(), (1.4, ink)));
+        chevron(p, &res, b, open);
         let label = if b.width() < 140. {
             data::short_name(value)
         } else {
@@ -87,7 +56,12 @@ impl Picker {
         };
         let mut size = 13.;
         let space = b.width() - margin - 37.;
-        while size > 10. && p.layout_no_wrap(label.to_owned(), font(size), FG).size().x > space {
+        while size > 10.
+            && p.layout_no_wrap(label.to_owned(), font(size), tone().ink)
+                .size()
+                .x
+                > space
+        {
             size -= 0.5;
         }
         text(
@@ -96,7 +70,7 @@ impl Picker {
             b.center().y,
             address::fit(p, label, size, space),
             size,
-            FG,
+            tone().ink,
         );
         res.clicked()
     }
@@ -137,6 +111,8 @@ impl State {
                     },
             ),
             Menu::Metric => vec2(anchor.width(), 176.),
+            Menu::Aggregation => vec2(anchor.width().max(178.), 176.),
+            Menu::Season => vec2(170., 216.),
             Menu::City | Menu::TrendCity | Menu::Compare => vec2(anchor.width().max(398.), 416.),
             Menu::Period => vec2(anchor.width().max(310.), 372.),
             Menu::Years | Menu::Baseline => vec2(anchor.width().max(276.), 318.),
@@ -145,14 +121,33 @@ impl State {
 
     pub fn dropdown(&mut self, ctx: &Context, canvas: &Canvas) {
         let now = ctx.input(|i| i.time);
+        // Replay only paint commands during dismissal: no focus, input, or
+        // disabled-state tint. Switching fields can now fade both menus at once.
+        if let Some((start, menu, shapes)) = &self.picker.outgoing {
+            let alpha =
+                (1. - ((now - *start) as f32 / interface::duration(0.16)).clamp(0., 1.)).powi(2);
+            if alpha <= 0.001 || self.menu == Some(*menu) {
+                self.picker.outgoing = None;
+            } else {
+                let mut painter =
+                    ctx.layer_painter(LayerId::new(Order::Middle, Id::new("picker-exit")));
+                painter.set_opacity(alpha);
+                for shape in shapes {
+                    painter
+                        .with_clip_rect(shape.clip_rect)
+                        .add(shape.shape.clone());
+                }
+                ctx.request_repaint();
+            }
+        }
         if self.message.is_some() {
             self.menu = None;
             self.picker.origin = None;
         }
         // Foreground panels use screen coordinates, fields use page coordinates.
-        let offset = window::offset(ctx);
+        let offset = interface::origin(ctx);
         let mut screen = ctx.screen_rect();
-        screen.min += offset;
+        screen.min += window::offset(ctx);
         if let Some(menu) = self.menu {
             let source = self.picker.origin.unwrap_or(Source::Field);
             let anchor = self
@@ -166,7 +161,17 @@ impl State {
                 self.city_search.clear();
                 self.addresses.clear();
                 self.picker.range = RangePicker::new(self, menu);
-                self.picker.began = now;
+                // Reverse a closing panel at its current opacity.
+                let resume = self
+                    .picker
+                    .closing
+                    .filter(|_| self.picker.shown == Some((menu, anchor)))
+                    .map_or(0., |(start, at)| {
+                        at * (1. - ((now - start) as f32 / interface::duration(0.16)).clamp(0., 1.))
+                            .powi(2)
+                    });
+                self.picker.began =
+                    now - interface::duration(0.28) as f64 * (1. - (1. - resume as f64).cbrt());
                 self.picker.closing = None;
             }
             self.picker.shown = Some((menu, anchor));
@@ -180,10 +185,11 @@ impl State {
             self.picker_size(menu, anchor),
         );
         let elapsed = (now - self.picker.began) as f32;
-        let mut amount = 1. - (1. - (elapsed / 0.28).clamp(0., 1.)).powi(3);
+        let mut amount = 1. - (1. - (elapsed / interface::duration(0.28)).clamp(0., 1.)).powi(3);
         if self.menu.is_none() {
             let (start, at) = *self.picker.closing.get_or_insert((now, amount));
-            amount = at * (1. - ((now - start) as f32 / 0.16).clamp(0., 1.)).powi(2);
+            amount = at
+                * (1. - ((now - start) as f32 / interface::duration(0.16)).clamp(0., 1.)).powi(2);
             if amount <= 0.001 {
                 self.picker.shown = None;
                 self.picker.origin = None;
@@ -197,7 +203,7 @@ impl State {
         }
         let upward = panel.bottom() <= anchor.top() + offset.y;
         let mut visible = panel;
-        let height = panel.height() * (0.65 + 0.35 * amount);
+        let height = panel.height() * (1. - interface::travel(0.35) * (1. - amount));
         if upward {
             visible.min.y = panel.bottom() - height;
         } else {
@@ -221,6 +227,9 @@ impl State {
             0,
             Color32::from_black_alpha((34. * amount) as u8),
         );
+        if closing && self.picker.outgoing.is_some() {
+            return;
+        }
         let mut done = false;
         Area::new(id)
             .order(Order::Foreground)
@@ -242,17 +251,11 @@ impl State {
                     uv: canvas.uv,
                     street_blur: canvas.street_blur,
                 };
-                let p = &c.p;
-                p.add(
-                    epaint::RectShape::filled(
-                        visible.translate(vec2(0., 7.)),
-                        15,
-                        Color32::from_black_alpha(132),
-                    )
-                    .with_blur_width(26.),
-                );
                 c.dropdown_glass(visible);
-                let pad = if matches!(menu, Menu::Mode | Menu::Metric) {
+                let pad = if matches!(
+                    menu,
+                    Menu::Mode | Menu::Metric | Menu::Aggregation | Menu::Season
+                ) {
                     8.
                 } else {
                     12.
@@ -271,7 +274,9 @@ impl State {
                 };
                 done = match menu {
                     Menu::City | Menu::Compare | Menu::TrendCity => self.address_picker(ui, menu),
-                    Menu::Metric | Menu::Mode => self.options(ui, &c, menu, inner, elapsed, upward),
+                    Menu::Metric | Menu::Mode | Menu::Season | Menu::Aggregation => {
+                        self.options(ui, &c, menu, inner, elapsed, upward)
+                    }
                     Menu::Period | Menu::Years | Menu::Baseline => {
                         if self.picker.range.show(ui, &c, inner, menu == Menu::Period) {
                             let dates = self.picker.range.dates;
@@ -305,6 +310,11 @@ impl State {
             self.menu = None;
             self.picker.origin = None;
             self.picker.closing = Some((now, amount));
+            let layer = LayerId::new(Order::Foreground, id);
+            self.picker.outgoing = ctx.graphics(|g| {
+                g.get(layer)
+                    .map(|list| (now, menu, list.all_entries().cloned().collect()))
+            });
             if !done
                 && !escape
                 && let Some(pt) = outside
@@ -327,19 +337,21 @@ impl State {
         upward: bool,
     ) -> bool {
         let modes = [Mode::Daily, Mode::Weekly, Mode::Monthly, Mode::Difference];
-        let labels = if menu == Menu::Metric {
-            METRICS
-        } else {
-            ["Daily", "Weekly", "Monthly", "Difference"]
+        let labels: &[&str] = match menu {
+            Menu::Aggregation => &["Daily", "Monthly", "Seasonal", "Yearly"],
+            Menu::Season => &["Annual", "Winter", "Spring", "Summer", "Autumn"],
+            Menu::Metric => &METRICS,
+            _ if self.query.comparison.is_none() => &["Daily", "Weekly", "Monthly"],
+            _ => &["Daily", "Weekly", "Monthly", "Difference"],
         };
-        let count = if menu == Menu::Mode && self.query.comparison.is_none() {
-            3
-        } else {
-            4
-        };
+        let count = labels.len();
         let mut chosen = false;
         for i in 0..count {
-            let selected = if menu == Menu::Metric {
+            let selected = if menu == Menu::Season {
+                self.trends.season == i
+            } else if menu == Menu::Aggregation {
+                self.aggregation == i
+            } else if menu == Menu::Metric {
                 self.trends.metric == i
             } else {
                 self.chart.mode == modes[i]
@@ -347,7 +359,11 @@ impl State {
             let rect = r(b.left(), b.top() + 40. * i as f32, b.width(), 38.);
             let response = hit(ui, rect);
             let order = if upward { count - 1 - i } else { i };
-            let progress = ((elapsed - 0.028 * order as f32) / 0.20).clamp(0., 1.);
+            let progress = if interface::options().reduced {
+                1.
+            } else {
+                ((elapsed * interface::speed() - 0.028 * order as f32) / 0.20).clamp(0., 1.)
+            };
             let mut p = c.p.clone();
             p.multiply_opacity(progress);
             let dy = (1. - progress).powi(2) * if upward { 6. } else { -6. };
@@ -361,7 +377,13 @@ impl State {
             }
             text(&p, x, rect.center().y, labels[i], 13., ink);
             if response.clicked() {
-                if menu == Menu::Metric {
+                if menu == Menu::Season {
+                    self.trends.season = i;
+                    self.trends.zoom = Default::default();
+                } else if menu == Menu::Aggregation {
+                    self.aggregation = i;
+                    self.analyze_zoom = Default::default();
+                } else if menu == Menu::Metric {
                     self.trends.metric = i;
                 } else {
                     self.chart.mode = modes[i];
@@ -375,27 +397,14 @@ impl State {
 }
 
 pub(super) fn highlight(p: &Painter, b: Rect, res: &Response, selected: bool) -> Color32 {
-    let hover = p.ctx().animate_bool_with_time(
-        res.id.with("hover"),
-        res.hovered() || res.has_focus(),
-        0.16,
+    let (shape, ink) = control(
+        p,
+        b,
+        res,
+        if selected { Kind::Active } else { Kind::Plain },
+        false,
     );
-    let active = if selected { 1. } else { 0. };
-    if selected || hover > 0. {
-        let tint = if selected { GOLD } else { CYAN };
-        p.rect(
-            b,
-            9,
-            tint.gamma_multiply(0.12 * active + 0.085 * hover),
-            (1., tint.gamma_multiply(0.36 * active + 0.23 * hover)),
-            StrokeKind::Inside,
-        );
-        p.hline(
-            (b.left() + 10.)..=(b.right() - 10.),
-            b.top() + 1.,
-            (1., white(22).gamma_multiply(hover)),
-        );
-    }
+    p.add(shape);
     if selected {
         let mid = b.right_center() - vec2(18., 0.);
         p.add(Shape::line(
@@ -404,12 +413,10 @@ pub(super) fn highlight(p: &Painter, b: Rect, res: &Response, selected: bool) ->
                 mid + vec2(-1., 4.),
                 mid + vec2(6., -4.),
             ],
-            (1.8, GOLD),
+            (1.8, tone().tab),
         ));
-        GOLD
-    } else {
-        FG.lerp_to_gamma(CYAN, hover * 0.8)
     }
+    ink
 }
 
 #[derive(Default)]
@@ -457,10 +464,12 @@ impl RangePicker {
         let w = (b.width() - 8.) / 2.;
         for (i, label) in ["From", "To"].iter().enumerate() {
             let x = b.left() + (w + 8.) * i as f32;
-            text(p, x + 4., b.top() + 9., label, 12., MID);
-            let date = self.dates[i]
-                .format(if calendar { "%d.%m.%Y" } else { "%Y" })
-                .to_string();
+            text(p, x + 4., b.top() + 9., label, 12., tone().mute);
+            let date = if calendar {
+                locale::date(self.dates[i])
+            } else {
+                self.dates[i].year().to_string()
+            };
             if c.button(
                 ui,
                 r(x, b.top() + 23., w, 35.),
@@ -482,7 +491,7 @@ impl RangePicker {
         let title = if self.years {
             format!("{} – {}", start, start + 11)
         } else {
-            self.cursor.format("%B %Y").to_string()
+            locale::month_title(self.cursor)
         };
         let header = r(b.left() + 36., y - 16., b.width() - 72., 32.);
         if calendar {
@@ -490,7 +499,7 @@ impl RangePicker {
                 self.years = !self.years;
             }
         } else {
-            center(p, header.center(), title, 14., FG);
+            center(p, header.center(), title, 14., tone().ink);
         }
         for (back, x) in [(true, b.left()), (false, b.right() - 32.)] {
             let delta = if self.years { 12 * 12 } else { 1 };
@@ -522,7 +531,7 @@ impl RangePicker {
                     self.cursor = d.with_year(d.year().clamp(1981, last)).unwrap();
                 }
             } else {
-                center(p, rect.center(), label, 16., DIM);
+                center(p, rect.center(), label, 16., tone().soft);
             }
         }
         // Fade in each new month or decade without moving its hit targets.
@@ -537,9 +546,9 @@ impl RangePicker {
             (now - state.1) as f32
         });
         let opacity = ui.opacity();
-        if elapsed < 0.19 {
+        if elapsed < interface::duration(0.19) {
             ui.ctx().request_repaint();
-            ui.multiply_opacity(0.22 + 0.78 * (elapsed / 0.19).clamp(0., 1.));
+            ui.multiply_opacity(0.22 + 0.78 * (elapsed / interface::duration(0.19)).clamp(0., 1.));
         }
         if self.years {
             let w = b.width() / 4.;
@@ -572,20 +581,25 @@ impl RangePicker {
             }
         } else {
             let w = b.width() / 7.;
-            for (i, label) in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
-                .iter()
-                .enumerate()
-            {
+            let mut weekdays = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+            if locale::prefs().sunday {
+                weekdays.rotate_right(1);
+            }
+            for (i, label) in weekdays.iter().enumerate() {
                 center(
                     ui.painter(),
                     pos2(b.left() + w * (i as f32 + 0.5), b.top() + 117.),
                     label,
                     11.,
-                    DIM,
+                    tone().soft,
                 );
             }
             let first = self.cursor;
-            let offset = first.weekday().num_days_from_monday();
+            let offset = if locale::prefs().sunday {
+                first.weekday().num_days_from_sunday()
+            } else {
+                first.weekday().num_days_from_monday()
+            };
             for day in 1..=31 {
                 let Some(date) = first.with_day(day) else {
                     break;
@@ -635,16 +649,18 @@ fn cell_button(
             cell.center(),
             value,
             12.,
-            DIM.gamma_multiply(0.5),
+            tone().soft.gamma_multiply(0.5),
         );
         return false;
     }
     let res = hit(ui, cell);
     let p = ui.painter();
-    let hover = ui
-        .ctx()
-        .animate_bool_with_time(res.id.with("cell"), res.hovered(), 0.14);
-    let ink = if selected { GOLD } else { FG };
+    let hover = ui.ctx().animate_bool_with_time(
+        res.id.with("cell"),
+        res.hovered(),
+        crate::interface::duration(0.14),
+    );
+    let ink = if selected { tone().a } else { tone().ink };
     let alpha = if selected {
         0.16
     } else if in_range {
@@ -655,10 +671,12 @@ fn cell_button(
     p.rect(
         cell,
         7,
-        GOLD.gamma_multiply(alpha + 0.1 * hover),
+        tone().a.gamma_multiply(alpha + 0.1 * hover),
         (
             1.,
-            GOLD.gamma_multiply(if selected { 0.58 } else { 0.32 * hover }),
+            tone()
+                .a
+                .gamma_multiply(if selected { 0.58 } else { 0.32 * hover }),
         ),
         StrokeKind::Inside,
     );
